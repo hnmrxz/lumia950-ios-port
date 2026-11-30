@@ -224,7 +224,9 @@ def authorise_object(destination, backup, args, *, delete=False, replace=None):
     what it removes.
     """
     destination = Path(destination)
-    present = destination.is_file() if replace is None else replace
+    # the filesystem decides whether there is something to authorise; a caller's replace=True on a path that is not there used to make the
+    # gate try to hash a file that does not exist (the Linux runner hit exactly that on the fallback loader)
+    present = destination.is_file()
     kept = backup_object(destination, backup) if present else None
     reason = getattr(args, "reason", None) or (
         "remove the files the native bring-up stage created" if delete else
