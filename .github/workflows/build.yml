@@ -238,8 +238,10 @@ jobs:
         # One runner decides what the suite is, so a new scripts/test-*.py cannot be added and never
         # run: scripts/test-run-tests.py fails when a test file is in neither list. Tests that need
         # a built image, QEMU or fetched sources are skipped here and run by their own steps below.
+        # --verbose keeps the whole failure text in the log: the tail-only summary cost a run when the
+        # installer suite failed on Linux with the interesting traceback above the cut.
         run: |
-          python3 scripts/run-tests.py
+          python3 scripts/run-tests.py --verbose
           python3 -m py_compile scripts/test-native-xnu-entry.py
 
       - name: The kernel stage composes with the menu stage
