@@ -22,6 +22,10 @@ on:
         type: choice
         options: [payload, kernel, both]
         default: payload
+      identity:
+        description: Also emit the identity-map probe (draws only if TTBR0 maps the panel identity)
+        type: boolean
+        default: false
       source_kernel_artifact:
         # The prelinked image contains Apple kernelcache content and is never uploaded from this
         # public repository. This publishes only the run's own compile of open-source XNU, for a
@@ -768,7 +772,7 @@ jobs:
 
       - name: Instrument the kernel entry with the bring-up bars
         run: |
-          python3 "$GITHUB_WORKSPACE/ci/boot-progress.py" --root "$UNIXNU_OUT" --apply
+          python3 "$GITHUB_WORKSPACE/ci/boot-progress.py" --root "$UNIXNU_OUT" --apply ${{ inputs.identity && '--identity' || '' }}
           python3 "$GITHUB_WORKSPACE/ci/boot-progress.py" --root "$UNIXNU_OUT" --check
 
       - name: Compile the read-only GPT parser into the image

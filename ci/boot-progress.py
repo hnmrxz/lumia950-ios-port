@@ -226,6 +226,53 @@ EARLY_MAP = (
     '\n\t/* Bring-up marker: map the framebuffer through the identity tables, then draw -- or run the self-test. */\n\t{\n\t\tconst char *line = args->CommandLine;\n\t\tint hit = 0;\n\t\tint dry_run = 0;\n\t\tint no_clean = 0;\n\t\tint no_tlbi = 0;\n\t\tint probe = 0;\n\t\tint selftest = 0;\n\t\tconst char *p = line;\n\t\twhile (*p != \'\\0\') {\n\t\t\tif (p != line && p[-1] != \' \' && p[-1] != \'\\t\') { p++; continue; }\n\t\t\tif (lumia_token_at(p, "lumia-early-map")) { hit = 1; }\n\t\t\telse if (lumia_token_at(p, "lumia-early-map-dry")) { hit = 1; dry_run = 1; }\n\t\t\telse if (lumia_token_at(p, "lumia-early-map-noclean")) { hit = 1; no_clean = 1; }\n\t\t\telse if (lumia_token_at(p, "lumia-early-map-notlbi")) { hit = 1; no_tlbi = 1; }\n\t\t\telse if (lumia_token_at(p, "lumia-early-map-probe")) { hit = 1; probe = 1; dry_run = 1; }\n\t\t\telse if (lumia_token_at(p, "lumia-early-map-selftest")) { hit = 1; selftest = 1; }\n\t\t\tp++;\n\t\t}\n\t\tif (hit) {\n\t\t\t/* The self-test exists for the branch the handset takes and the emulator does not: the framebuffer\'s gigabyte already has a\n\t\t\t * table. It points the marker at its own buffer with its own geometry, keeps sentinels in that same buffer, and reports whether\n\t\t\t * the existing-table branch was really the one taken -- a store range that overruns the buffer would break a sentinel and be\n\t\t\t * reported rather than corrupting whatever follows. */\n\t\t\tstatic uint64_t lumia_l2[ARM_PGBYTES / 8] __attribute__((aligned(ARM_PGBYTES)));\n\t\t\tstatic unsigned int lumia_test_pixels[18432] __attribute__((aligned(ARM_PGBYTES)));\n\t\t\tconst uint64_t entries = (uint64_t)(ARM_PGBYTES / 8);\n\t\t\tconst uint64_t block = (uint64_t)ARM_TT_L2_SIZE;\n\t\t\tconst uint64_t own_delta = (uint64_t)args->virtBase - (uint64_t)args->physBase;\n\t\t\tuint64_t pa = (uint64_t)args->Video.v_baseAddr;\n\t\t\tunsigned long stride = (unsigned long)args->Video.v_rowBytes;\n\t\t\tunsigned long width = (unsigned long)args->Video.v_width;\n\t\t\tunsigned long height = (unsigned long)args->Video.v_height;\n\t\t\tuint64_t block_pa;\n\t\t\tuint64_t to_va;\n\t\t\tuint64_t l2_pa;\n\t\t\tuint64_t ttbr0;\n\t\t\tuint64_t *l1;\n\t\t\tuint64_t l1_index;\n\t\t\tuint64_t l1_entry;\n\t\t\tuint64_t *l2;\n\t\t\tuint64_t l2_index;\n\t\t\tint installed = 0;\n\t\t\tint created_table = 0;\n\t\t\tint usable = 0;\n\t\t\tint drawn_via_existing = 0;\n\t\t\tif (selftest) {\n\t\t\t\tpa = (uint64_t)lumia_test_pixels - own_delta;\n\t\t\t\tstride = 4320;\n\t\t\t\twidth = 1080;\n\t\t\t\theight = 1920;\n\t\t\t}\n\t\t\tblock_pa = pa & ~(block - 1);\n\t\t\tto_va = own_delta;\n\t\t\tl2_pa = (uint64_t)lumia_l2 - to_va;\n\t\t\tlumia_early_map_state = 2;\n\t\t\t__asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr0));\n\t\t\tl1 = (uint64_t *)((ttbr0 & ARM_TTE_TABLE_MASK) + to_va);\n\t\t\tif (pa == 0 || stride == 0 || width == 0 || height == 0) {\n\t\t\t\tlumia_early_map_state = 3;\n\t\t\t} else {\n\t\t\t\tl1_index = (block_pa & ARM_TT_L1_INDEX_MASK) >> ARM_TT_L1_SHIFT;\n\t\t\t\tif (l1_index >= entries) {\n\t\t\t\t\tlumia_early_map_state = 6;\n\t\t\t\t} else {\n\t\t\t\t\tl1_entry = l1[l1_index];\n\t\t\t\t\tif ((l1_entry & 3) == 1) {\n\t\t\t\t\t\tlumia_early_map_state = (l1_entry & ARM_TTE_TABLE_MASK) <= block_pa ? 1 : 9;\n\t\t\t\t\t\tusable = (lumia_early_map_state == 1);\n\t\t\t\t\t} else {\n\t\t\t\t\t\tif ((l1_entry & 3) == 3) {\n\t\t\t\t\t\t\tl2 = (uint64_t *)((l1_entry & ARM_TTE_TABLE_MASK) + to_va);\n\t\t\t\t\t\t} else {\n\t\t\t\t\t\t\tl2 = lumia_l2;\n\t\t\t\t\t\t\tl1[l1_index] = ARM_TTE_BOOT_TABLE | (l2_pa & ARM_TTE_TABLE_MASK);\n\t\t\t\t\t\t\tcreated_table = 1;\n\t\t\t\t\t\t\t__asm__ volatile("dsb ish" ::: "memory");\n\t\t\t\t\t\t}\n\t\t\t\t\t\tl2_index = (block_pa & ARM_TT_L2_INDEX_MASK) >> ARM_TT_L2_SHIFT;\n\t\t\t\t\t\tif (l2_index >= entries) {\n\t\t\t\t\t\t\tlumia_early_map_state = 6;\n\t\t\t\t\t\t} else if (l2[l2_index] != 0 && (l2[l2_index] & 3) == 3) {\n\t\t\t\t\t\t\t/* The loader mapped this range finer than 2 MiB, so the block slot holds a table. The pages are already there: prove that\n\t\t\t\t\t\t\t * every page the band touches is a valid page descriptor with AF set, and draw through them instead of refusing. The band is\n\t\t\t\t\t\t\t * 8 rows starting at row 8, so it touches about nine pages of a 4320-byte stride. */\n\t\t\t\t\t\t\tuint64_t *l3 = (uint64_t *)((l2[l2_index] & ARM_TTE_TABLE_MASK) + to_va);\n\t\t\t\t\t\t\tunsigned long band_first = ((unsigned long)pa + 8 * stride) & ~4095UL;\n\t\t\t\t\t\t\tunsigned long band_last = ((unsigned long)pa + 15 * stride + width * 4 - 1) & ~4095UL;\n\t\t\t\t\t\t\tunsigned long page;\n\t\t\t\t\t\t\tint pages_ok = 1;\n\t\t\t\t\t\t\tfor (page = band_first; page <= band_last; page += 4096) {\n\t\t\t\t\t\t\t\tuint64_t descriptor = l3[(page >> 12) & 0x1FF];\n\t\t\t\t\t\t\t\tif ((descriptor & 3) != 3 || (descriptor & (1ULL << 10)) == 0) {\n\t\t\t\t\t\t\t\t\tpages_ok = 0;\n\t\t\t\t\t\t\t\t\tbreak;\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tlumia_early_map_state = pages_ok ? 22 : 7;\n\t\t\t\t\t\t\tusable = pages_ok;\n\t\t\t\t\t\t\tif (pages_ok) {\n\t\t\t\t\t\t\t\tdrawn_via_existing = 1;\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t} else if (l2[l2_index] != 0 && (l2[l2_index] & ARM_TTE_BLOCK_L2_MASK) != block_pa) {\n\t\t\t\t\t\t\tlumia_early_map_state = 7;\n\t\t\t\t\t\t} else {\n\t\t\t\t\t\t\tif ((l2[l2_index] & ARM_TTE_BLOCK_L2_MASK) != block_pa) {\n\t\t\t\t\t\t\t\tl2[l2_index] = ARM_TTE_BOOT_BLOCK | (block_pa & ARM_TTE_BLOCK_L2_MASK);\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tlumia_early_map_state = 1;\n\t\t\t\t\t\t\tusable = 1;\n\t\t\t\t\t\t\tinstalled = 1;\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t\tif (usable && selftest) {\n\t\t\t\tvolatile unsigned int *buffer = (volatile unsigned int *)pa;\n\t\t\t\tunsigned long row;\n\t\t\t\tunsigned long column;\n\t\t\t\tint sentinels_ok;\n\t\t\t\tfor (column = 0; column < 16; column++) {\n\t\t\t\t\tbuffer[column] = 0x5AA5C33Cu;\n\t\t\t\t\tbuffer[18400 + column] = 0xC33C5AA5u;\n\t\t\t\t}\n\t\t\t\t__asm__ volatile("dsb ish" ::: "memory");\n\t\t\t\t__asm__ volatile("tlbi vmalle1" ::: "memory");\n\t\t\t\t__asm__ volatile("dsb ish" ::: "memory");\n\t\t\t\t__asm__ volatile("isb" ::: "memory");\n\t\t\t\t/* the drawn region starts after the leading sentinel and ends well before the trailing one */\n\t\t\t\tfor (row = 8; row < 16; row++) {\n\t\t\t\t\tfor (column = 0; column < width; column++) {\n\t\t\t\t\t\tbuffer[16 + (row * stride) / 4 + column] = 0x00E03030u;\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tfor (row = 16 + (8 * stride) / 64; row < 16 + (16 * stride) / 64; row++) {\n\t\t\t\t\tunsigned long address = (unsigned long)buffer + row * 64;\n\t\t\t\t\t__asm__ volatile("dc civac, %0" :: "r"(address) : "memory");\n\t\t\t\t}\n\t\t\t\t__asm__ volatile("dsb sy" ::: "memory");\n\t\t\t\tsentinels_ok = 1;\n\t\t\t\tfor (column = 0; column < 16; column++) {\n\t\t\t\t\tif (buffer[column] != 0x5AA5C33Cu || buffer[18400 + column] != 0xC33C5AA5u) {\n\t\t\t\t\t\tsentinels_ok = 0;\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tif (!sentinels_ok) {\n\t\t\t\t\tlumia_early_map_state = 32;\n\t\t\t\t} else if (created_table) {\n\t\t\t\t\tlumia_early_map_state = 31;\n\t\t\t\t} else {\n\t\t\t\t\tlumia_early_map_state = 30;\n\t\t\t\t}\n\t\t\t}\n\t\t\tif (usable && probe) {\n\t\t\t\tlumia_probe_word = 0xA5A5A5A5u;\n\t\t\t\t*(volatile unsigned int *)pa = 0x00E03030u;\n\t\t\t\tlumia_early_map_state = 0;\n\t\t\t}\n\t\t\tif (usable && !dry_run && !selftest) {\n\t\t\t\tvolatile unsigned int *fb;\n\t\t\t\tunsigned long row;\n\t\t\t\tunsigned long column;\n\t\t\t\tif (!no_tlbi) {\n\t\t\t\t\t__asm__ volatile("dsb ish" ::: "memory");\n\t\t\t\t\t__asm__ volatile("tlbi vmalle1" ::: "memory");\n\t\t\t\t\t__asm__ volatile("dsb ish" ::: "memory");\n\t\t\t\t\t__asm__ volatile("isb" ::: "memory");\n\t\t\t\t}\n\t\t\t\tfb = (volatile unsigned int *)pa;\n\t\t\t\tif (height > 16 && width <= 16384 && stride <= 65536) {\n\t\t\t\t\tfor (row = 8; row < 16; row++) {\n\t\t\t\t\t\tfor (column = 0; column < width; column++) {\n\t\t\t\t\t\t\tfb[(row * stride) / 4 + column] = 0x00E03030u;\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t\tif (!no_clean) {\n\t\t\t\t\t\tfor (row = (8 * stride) / 64; row < (16 * stride) / 64; row++) {\n\t\t\t\t\t\t\tunsigned long address = (unsigned long)fb + row * 64;\n\t\t\t\t\t\t\t__asm__ volatile("dc civac, %0" :: "r"(address) : "memory");\n\t\t\t\t\t\t}\n\t\t\t\t\t\t__asm__ volatile("dsb sy" ::: "memory");\n\t\t\t\t\t}\n\t\t\t\t\t/* 22 says the band went through a mapping the loader already had; 0 that the marker made one. */\n\t\t\t\t\tlumia_early_map_state = drawn_via_existing ? 22 : 0;\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n'
 )
 
+# A last-resort probe for a frame that never changes: draw the band under the assumption that TTBR0 is an identity map, reading nothing from
+# boot_args. It exists because every args-dependent instrument is silent if the kernel dies before the marker, and "silent" is then
+# indistinguishable from "refused". It writes only when the walk proves a mapping, so a machine whose TTBR0 is not identity faults on a table
+# read instead of scribbling somewhere -- which is itself an answer, and why the flag is off by default.
+IDENTITY_PROBE = (
+    "\n\t/* identity probe: draw the band if TTBR0 maps the panel identity, without reading boot_args */\n"
+    "\t{\n"
+    "\t\tuint64_t ttbr0;\n"
+    "\t\tuint64_t entry;\n"
+    "\t\tuint64_t l1_index;\n"
+    "\t\tuint64_t l2_index;\n"
+    "\t\tunsigned long pa = 0x00400000UL;\n"
+    "\t\tunsigned long stride = 4320UL;\n"
+    "\t\tunsigned long width = 1080UL;\n"
+    "\t\tint mapped = 0;\n"
+    "\t\t__asm__ volatile(\"mrs %0, ttbr0_el1\" : \"=r\"(ttbr0));\n"
+    "\t\tentry = ((uint64_t *)(ttbr0 & ARM_TTE_TABLE_MASK))[(pa & ARM_TT_L1_INDEX_MASK) >> ARM_TT_L1_SHIFT];\n"
+    "\t\tif ((entry & 3) == 1) {\n"
+    "\t\t\tmapped = 1;\n"
+    "\t\t} else if ((entry & 3) == 3) {\n"
+    "\t\t\tentry = ((uint64_t *)(entry & ARM_TTE_TABLE_MASK))[(pa & ARM_TT_L2_INDEX_MASK) >> ARM_TT_L2_SHIFT];\n"
+    "\t\t\tif ((entry & 3) == 1) {\n"
+    "\t\t\t\tmapped = 1;\n"
+    "\t\t\t} else if ((entry & 3) == 3) {\n"
+    "\t\t\t\tentry = ((uint64_t *)(entry & ARM_TTE_TABLE_MASK))[(pa >> 12) & 0x1FF];\n"
+    "\t\t\t\tif ((entry & 3) == 3 && (entry & (1ULL << 10)) != 0) {\n"
+    "\t\t\t\t\tmapped = 1;\n"
+    "\t\t\t\t}\n"
+    "\t\t\t}\n"
+    "\t\t}\n"
+    "\t\tif (mapped) {\n"
+    "\t\t\tvolatile unsigned int *fb = (volatile unsigned int *)pa;\n"
+    "\t\t\tunsigned long row;\n"
+    "\t\t\tunsigned long column;\n"
+    "\t\t\tfor (row = 8; row < 16; row++) {\n"
+    "\t\t\t\tfor (column = 0; column < width; column++) {\n"
+    "\t\t\t\t\tfb[(row * stride) / 4 + column] = 0x00FFFFFFu;\n"
+    "\t\t\t\t}\n"
+    "\t\t\t}\n"
+    "\t\t\tfor (row = (8 * stride) / 64; row < (16 * stride) / 64; row++) {\n"
+    "\t\t\t\t__asm__ volatile(\"dc civac, %0\" :: \"r\"((unsigned long)fb + row * 64) : \"memory\");\n"
+    "\t\t\t}\n"
+    "\t\t\t__asm__ volatile(\"dsb sy\" ::: \"memory\");\n"
+    "\t\t}\n"
+    "\t}\n"
+)
+
 STAGE_0 = (
     "\n\t/* Bring-up instrument: remember the panel; drawing before the VM work needs a mapping, which comes later. */\n"
     + DECLARATION
@@ -296,7 +343,7 @@ def check_bsd(path: Path) -> tuple[bool, str]:
     return True, "ok"
 
 
-def apply_to(path: Path) -> tuple[bool, str]:
+def apply_to(path: Path, identity: bool = False) -> tuple[bool, str]:
     text = path.read_text(encoding="utf-8", errors="replace")
     if MARKER in text:
         return True, "already carries the calls"
@@ -324,6 +371,11 @@ def apply_to(path: Path) -> tuple[bool, str]:
                 start = min(start, found + 1)
         anchor = start
         text = text[:anchor] + EARLY_STATE + text[anchor:]
+    if identity and IDENTITY_PROBE not in text:
+        body = arm_init_body(text)
+        if body is None:
+            return False, "skipped: no arm_init body to put the identity probe in"
+        text = text[:body] + IDENTITY_PROBE + text[body:]
     text = text.replace(PLATFORM_CALL, EARLY_MAP + STAGE_0 + PLATFORM_CALL, 1)
     text = text.replace(PLATFORM_CALL + EARLY_BAR, PLATFORM_CALL + EARLY_BAR, 1)
     if EARLY_BAR not in text:
@@ -367,6 +419,8 @@ def check(path: Path) -> tuple[bool, str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", action="append", default=[], type=Path)
+    parser.add_argument("--identity", action="store_true",
+                        help="also emit the identity-map probe (draws only if TTBR0 maps the panel identity)")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args(argv)
@@ -384,7 +438,7 @@ def main(argv: list[str] | None = None) -> int:
         if path.name == "bsd_init.c":
             ok, message = apply_bsd(path) if args.apply else check_bsd(path)
         else:
-            ok, message = apply_to(path) if args.apply else check(path)
+            ok, message = apply_to(path, identity=args.identity) if args.apply else check(path)
         if ok:
             print(f"ok   {path}: {message}")
             patched += 1
