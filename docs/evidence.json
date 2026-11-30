@@ -1336,6 +1336,18 @@
         }
       ],
       "limits": "Emulation only: the row address is below the emulator RAM base, so the store is not observable in memory; this says nothing about the handset framebuffer mapping and is not a handset boot"
+    },
+    {
+      "id": "m1b-handset-beacon-deploy",
+      "what": "The beacon kernel was written to H:/EFI/UniXNU/Payloads/kernel.macho through the protected gate: the backup was proved outside both volumes, the previous kernel was copied to an external hash-named recovery file whose hash equals the object it replaced, the write was authorised per object and read back as DB3D4090..., and the ADT, configuration and BOOTAA64.EFI were re-hashed and shown unchanged",
+      "label": "hardware-tested",
+      "evidence": [
+        {
+          "label": "hardware-tested",
+          "path": "docs/hardware/m1b-handset-beacon-deploy.md"
+        }
+      ],
+      "limits": "A write to the handset volume, not a boot: no cold boot was performed and no band has been observed yet"
     }
   ]
 }
