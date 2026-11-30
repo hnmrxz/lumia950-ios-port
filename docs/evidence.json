@@ -1276,6 +1276,22 @@
         }
       ],
       "limits": "Host tests and a green CI validate job only: no EFI/XNU build, no deployment, no handset. The loader ABI patch is still unverified by a real EDK2 build"
+    },
+    {
+      "id": "m1b-b0-b1-beacon",
+      "what": "B0/B1 entry beacons: an injector writes a blue band at panel row 200 inside _start before the first branch and a cyan band at row 202 in common_start, using only x9/x10/x11 with no stack, no arguments, no call and no register the kernel needs; nine static tests pin the placement, the register discipline, the address arithmetic and the rows chosen to stay outside the green bar and the red band",
+      "label": "host-tested",
+      "evidence": [
+        {
+          "label": "host-tested",
+          "path": "docs/hardware/m1b-b0-b1-beacon-design.md"
+        },
+        {
+          "label": "host-tested",
+          "path": "scripts/test-entry-beacon.py"
+        }
+      ],
+      "limits": "Source and static tests only: the assembly has not been through a real XNU build, no QEMU positive control was run, and a band proves only its own position"
     }
   ]
 }
