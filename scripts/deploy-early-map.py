@@ -100,6 +100,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mainos", required=True, type=Path, help="the MainOS volume root (holds the kernel and its adt)")
     parser.add_argument("--kernel", required=True, type=Path, help="the artifact to write")
     parser.add_argument("--adt", type=Path, default=None, help="the artifact's ADT, if it has one")
+    parser.add_argument("--no-adt", action="store_true",
+                        help="leave the phone's ADT untouched: for a run that only replaces the kernel, where the ADT already "
+                             "describes this handset and rewriting it would be a second protected write")
     parser.add_argument("--expect-sha256", default=None)
     parser.add_argument("--backup-dir", type=Path, default=None, help="outside the phone; required with --apply")
     parser.add_argument("--apply", action="store_true")
@@ -117,8 +120,12 @@ def main(argv: list[str] | None = None) -> int:
     if not config.is_file():
         print(f"error: {config} is missing; EFIESP is not the chain this script expects", file=sys.stderr)
         return 2
-    if adt_target.is_file() and args.adt is None:
-        print("error: the phone carries an adt beside the kernel; pass --adt or the pair would stop matching", file=sys.stderr)
+    if adt_target.is_file() and args.adt is None and not args.no_adt:
+        print("error: the phone carries an adt beside the kernel; pass --adt, or --no-adt to leave it untouched",
+              file=sys.stderr)
+        return 2
+    if args.no_adt and args.adt is not None:
+        print("error: --no-adt and --adt contradict each other", file=sys.stderr)
         return 2
     if args.adt is not None and not args.adt.is_file():
         print(f"error: {args.adt} does not exist", file=sys.stderr)
@@ -210,8 +217,8 @@ def main(argv: list[str] | None = None) -> int:
     if result.previous_sha:
         print(f"previous kernel {result.previous_sha}")
 
-    # 2. the adt, on MainOS, as its own object with its own decision
-    if args.adt is not None:
+    # 2. the adt, on MainOS, as its own object with its own decision (skipped when this run only replaces the kernel)
+    if args.adt is not None and not args.no_adt:
         result = run(None, destination=adt_target, source=args.adt, backup_dir=args.backup_dir, reason=reason_adt,
                      verify=verify_kernel, apply=True, volume_root=args.mainos)
         if not result.allowed:

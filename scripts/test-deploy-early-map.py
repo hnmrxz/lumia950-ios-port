@@ -68,6 +68,10 @@ class DeployEarlyMapTests(unittest.TestCase):
         return self.module.main(["--efiesp", str(self.efiesp), "--mainos", str(self.mainos),
                                  "--kernel", str(self.new), "--adt", str(self.new_adt), *extra])
 
+    def run_deploy_without_adt(self, *extra: str):
+        return self.module.main(["--efiesp", str(self.efiesp), "--mainos", str(self.mainos),
+                                 "--kernel", str(self.new), *extra])
+
     def test_a_dry_run_writes_nothing_anywhere(self):
         before = {path: path.read_bytes() for path in (self.config, self.kernel, self.adt)}
         self.assertEqual(self.run_deploy(), 0)
@@ -175,6 +179,21 @@ class DeployEarlyMapTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(self.kernel.read_bytes(), kernel_before)
         self.assertEqual(self.config.read_text(encoding="utf-8"), config_before)
+
+    def test_no_adt_leaves_the_sidecar_untouched(self):
+        sidecar = self.mainos / "EFI/UniXNU/Payloads/kernel.macho.adt"
+        sidecar.write_bytes(b"the phone adt")
+        before = sidecar.read_bytes()
+        code = self.run_deploy_without_adt("--apply", "--backup-dir", str(self.backups), "--no-adt")
+        self.assertEqual(code, 0)
+        self.assertEqual(sidecar.read_bytes(), before, "the sidecar was not rewritten")
+        names = [path.name for path in self.backups.glob("*")]
+        self.assertFalse([name for name in names if "kernel.macho.adt" in name],
+                         "and it was not backed up because it was not written")
+
+    def test_no_adt_and_adt_together_are_refused(self):
+        code = self.run_deploy("--apply", "--backup-dir", str(self.backups), "--no-adt", "--adt", str(self.new_adt))
+        self.assertEqual(code, 2)
 
 
 if __name__ == "__main__":
