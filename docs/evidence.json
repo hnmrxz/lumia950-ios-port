@@ -1192,6 +1192,22 @@
         }
       ],
       "limits": "A pre-boot frame: it confirms the deployment is read from MainOS and the loader reaches boot-services exit, and says nothing about whether XNU starts"
+    },
+    {
+      "id": "m1b-design-a-loader-disassembly",
+      "what": "Read-only disassembly of the local DarwinBoot.efi (sha256 32965db8..., 26,624 bytes): ExitBootServices status is checked by the EFI error bit, success continues into DarwinEnter which masks interrupts, clears SCTLR_EL1 M/C/I, tlbi and jumps at 0x5078 via br x1 to (Kernel.Entry + Address) - Kernel.Base; failure takes a non-returning spin at 0x345c, matching a frozen panel; the printed entry-words 140006F5 can only come from __start, so the printed entry is 0x27405488 and the photo 0x27C05488 is a transcription error",
+      "label": "host-tested",
+      "evidence": [
+        {
+          "label": "host-tested",
+          "path": "docs/hardware/m1b-design-a-loader-disassembly.md"
+        },
+        {
+          "label": "source-reviewed",
+          "path": "docs/hardware/boot-chain-preservation.md"
+        }
+      ],
+      "limits": "Static analysis only: the phone copy of the loader was not read back, the ExitBootServices branch the handset actually took is not determined, the runtime value of x1 is unknown, and nothing here shows XNU executed"
     }
   ]
 }
