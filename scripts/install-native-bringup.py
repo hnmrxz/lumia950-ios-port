@@ -245,9 +245,13 @@ def authorise_object(destination, backup, args, *, delete=False, replace=None):
 
 
 def write_authorised(destination, data, decision):
-    """Write one object the gate authorised for exactly these bytes, re-checking them under the object's lock."""
+    """Write one object the gate authorised for exactly these bytes, re-checking them under the object's lock.
+
+    The lock is the gate's cross-process one, not a thread lock: two installer runs are two processes, and the repository rule is that the
+    protection of a protected object does not depend on which tool is holding it.
+    """
     destination = Path(destination)
-    with GATE.target_lock(destination):
+    with GATE.cross_process_lock(destination):
         if decision.object_sha is not None:
             current = digest(destination.read_bytes()) if destination.is_file() else None
             if current != decision.object_sha:
@@ -438,8 +442,13 @@ def restore(args):
                 # Removing a file the install created is a protected delete: the gate is asked with a copy of what goes away, so
                 # the removal itself can be undone.
                 if target.exists():
-                    authorise_object(target, backup, args, delete=True)
-                    with GATE.target_lock(target):
+                    removal = authorise_object(target, backup, args, delete=True)
+                    with GATE.cross_process_lock(target):
+                        # under the lock: the object must still be the bytes the delete was authorised for
+                        if removal.object_sha is not None:
+                            current = digest(target.read_bytes()) if target.is_file() else None
+                            if current != removal.object_sha:
+                                raise ValueError(f"{target} changed after the delete was authorised; nothing is removed")
                         target.unlink()
                 continue
             original = by_folded[name.casefold()]

@@ -59,6 +59,7 @@ class DeployEarlyMapTests(unittest.TestCase):
         self.new_adt = base / "artifact" / "kernel.macho.adt"
         self.new_adt.write_bytes(b"the early-map adt")
         self.backups = base / "backups"
+        self.rootpath = base
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -153,6 +154,27 @@ class DeployEarlyMapTests(unittest.TestCase):
         code = self.run_deploy("--apply", "--backup-dir", str(self.backups))
         self.assertEqual(code, 1, "a token that would overflow the window must stop the run")
         self.assertEqual(self.config.read_bytes(), before, "and the configuration must be left alone")
+
+    def test_a_backup_directory_inside_a_volume_is_refused_before_anything_is_created(self):
+        """P0 review: the proof comes before mkdir, so a bad --backup-dir cannot leave anything on the phone."""
+        config_before = self.config.read_text(encoding="utf-8")
+        kernel_before = self.kernel.read_bytes()
+        inside = self.mainos / "backups"
+        code = self.run_deploy("--apply", "--backup-dir", str(inside))
+        self.assertEqual(code, 1)
+        self.assertFalse(inside.exists(), "the refused directory must not be created on the phone")
+        self.assertEqual(self.kernel.read_bytes(), kernel_before)
+        self.assertEqual(self.config.read_text(encoding="utf-8"), config_before)
+
+    def test_a_backup_directory_that_cannot_be_created_stops_before_writes(self):
+        config_before = self.config.read_text(encoding="utf-8")
+        kernel_before = self.kernel.read_bytes()
+        blocker = self.rootpath / "not-a-directory"
+        blocker.write_bytes(b"x")
+        code = self.run_deploy("--apply", "--backup-dir", str(blocker / "backups"))
+        self.assertEqual(code, 1)
+        self.assertEqual(self.kernel.read_bytes(), kernel_before)
+        self.assertEqual(self.config.read_text(encoding="utf-8"), config_before)
 
 
 if __name__ == "__main__":

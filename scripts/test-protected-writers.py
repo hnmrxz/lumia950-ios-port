@@ -635,6 +635,17 @@ class ProtectedWriterTests(unittest.TestCase):
             self.assertEqual(held, path)
             self.assertTrue(path.is_file(), "the lock exists while it is held")
 
+    def test_the_installer_takes_the_cross_process_lock_for_replace_and_delete(self):
+        """P0 review: the installer has its own write path, so its replace and delete must use the gate's cross-process lock too."""
+        source = (ROOT / "scripts" / "install-native-bringup.py").read_text(encoding="utf-8")
+        write_body = source.split("def write_authorised(", 1)[1].split("def ", 1)[0]
+        self.assertIn("GATE.cross_process_lock(", write_body,
+                      "the replacement path must not stop at the thread lock")
+        self.assertIn("decision.object_sha", write_body, "and it re-checks the bytes under that lock")
+        delete_body = source.split('entry["action"] == "delete"', 1)[1].split("continue", 1)[0]
+        self.assertIn("GATE.cross_process_lock(", delete_body, "the delete path takes the same lock")
+        self.assertIn("removal.object_sha", delete_body, "and re-checks what it removes under it")
+
 
 if __name__ == "__main__":
     unittest.main()

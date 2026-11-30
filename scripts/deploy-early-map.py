@@ -151,9 +151,41 @@ def main(argv: list[str] | None = None) -> int:
     if args.backup_dir is None:
         print("error: --apply needs --backup-dir, outside the phone", file=sys.stderr)
         return 1
-    args.backup_dir.mkdir(parents=True, exist_ok=True)
 
     gate_module = gate()
+
+    # Preparation before any write, in this order:
+    #   1. prove the backup directory is outside BOTH volumes, using the same proof write_protected() will use;
+    #   2. create it, and stage the configuration that is going to be written.
+    # Doing that first is what stops the failure the review found: a --backup-dir that points at a phone volume used to be created --
+    # and the staged configuration written into it -- before the gate refused, leaving files on the phone that no decision covered.
+    for destination, volume in ((target, args.mainos), (adt_target, args.mainos), (config, args.efiesp)):
+        ok, why = gate_module.prove_backup_is_external(destination, args.backup_dir, volume_root=volume)
+        if not ok:
+            print(f"error: the backup directory is refused before anything is written: {why}", file=sys.stderr)
+            return 1
+        print(f"ok   backup outside the volume holding {destination.name}: {why}")
+
+    try:
+        args.backup_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        print(f"error: the backup directory {args.backup_dir} cannot be created ({error}); nothing was written",
+              file=sys.stderr)
+        return 1
+    staged = None
+    if updated != text:
+        staged = args.backup_dir / "unixnu.toml.staged"
+        try:
+            # bytes, not text: the write must land exactly the bytes the hash is compared against, without newline translation
+            staged.write_bytes(updated.encode("utf-8"))
+        except OSError as error:
+            print(f"error: the configuration cannot be staged at {staged} ({error}); nothing was written", file=sys.stderr)
+            return 1
+        if digest(staged) != hashlib.sha256(updated.encode("utf-8")).hexdigest():
+            print(f"error: the staged configuration {staged} does not match the text it was built from", file=sys.stderr)
+            return 1
+        print(f"ok   staged the configuration outside the phone: {staged}")
+
     reason_kernel = "deploy the early-map kernel for the M1 pre-VM observation"
     reason_adt = "keep the adt beside the kernel it belongs to"
     reason_config = "add the early-map boot argument for the M1 run"
@@ -188,10 +220,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         done.append(("adt", str(result.backup)))
 
-    # 3. the configuration, on EFIESP, staged outside the phone first so write_protected() sees a plain source file
-    if updated != text:
-        staged = args.backup_dir / "unixnu.toml.staged"
-        staged.write_text(updated, encoding="utf-8")
+    # 3. the configuration, on EFIESP, from the file staged before the first write
+    if staged is not None:
         result = run(None, destination=config, source=staged, backup_dir=args.backup_dir, reason=reason_config,
                      verify=verify_config, apply=True, volume_root=args.efiesp)
         if not result.allowed:
