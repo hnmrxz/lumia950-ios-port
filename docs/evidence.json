@@ -1176,6 +1176,22 @@
         }
       ],
       "limits": "A verified write, not a boot: nothing yet shows XNU reaching BSD initialisation on the handset, and the photograph of the power cycle is what would decide that"
+    },
+    {
+      "id": "m1-handset-attempt-1",
+      "what": "First handset boot attempt: the loader menu was photographed with the payload read from MainOS and the panel geometry the marker expects; the frame shows the loader's green bar and its own border, not the marker's eight rows, so nothing yet shows XNU running",
+      "label": "hardware-tested",
+      "evidence": [
+        {
+          "label": "hardware-tested",
+          "path": "docs/hardware/measurements/m1-early-map/report.json"
+        },
+        {
+          "label": "hardware-tested",
+          "path": "docs/hardware/measurements/m1-early-map/handset-2026-11-30-loader-menu.jpg"
+        }
+      ],
+      "limits": "A pre-boot frame: it confirms the deployment is read from MainOS and the loader reaches boot-services exit, and says nothing about whether XNU starts"
     }
   ]
 }

@@ -673,5 +673,25 @@
       "The write is real hardware interaction and is verified by reading the volumes back: the kernel on MainOS hashes to the artifact and the configuration carries the argument once.",
       "It is not evidence that XNU boots. That needs the power cycle and the photograph, which is the next step."
     ]
+  },
+  "handset_boot_attempt_1": {
+    "when": "2026-11-30",
+    "photo": "docs/hardware/measurements/m1-early-map/handset-2026-11-30-loader-menu.jpg",
+    "what_the_frame_shows": [
+      "The UniXNU loader menu (version 0.1.0) with its config path and the entry list, and the countdown reading 'Booting iOS 16.7.16 in 1 s'.",
+      "The loader's own lines: payload from another volume H: of 0; video base=0x400000 display=1 row=4320 width=1080 height=1920 depth=32; inputs validated; exiting boot services.",
+      "A wide green bar across the upper screen. The menu text itself says what it is: 'a green bar across the top marks the loader before trampolining to XNU'.",
+      "A thin red-orange line along the top edge of that green bar, the same width as the bar."
+    ],
+    "what_it_does_not_show": [
+      "Any sign that XNU ran. The marker draws eight rows starting at row 8 of a 1920-row panel; the red line in this frame sits at the top edge of the loader's green bar, roughly two hundred rows down, and is the bar's own border.",
+      "The countdown still reading '1 s' is consistent with a frame captured before the boot; it is not evidence either way once the timer is served."
+    ],
+    "useful_facts_confirmed": {
+      "payload_volume": "H: (MainOS) -- the loader reads the kernel from where this deployment put it",
+      "video": "base 0x00400000, stride 4320, 1080x1920x32 -- the geometry the marker was built for",
+      "boot_services": "exited by the loader before the jump"
+    },
+    "next": "Boot past the timer and photograph what the panel shows afterwards; the marker's red rows, the post-VM console line, or a black screen are three different answers."
   }
 }
