@@ -1208,6 +1208,18 @@
         }
       ],
       "limits": "Static analysis only: the phone copy of the loader was not read back, the ExitBootServices branch the handset actually took is not determined, the runtime value of x1 is unknown, and nothing here shows XNU executed"
+    },
+    {
+      "id": "m1b-design-a2-menu-band",
+      "what": "Read-only colour and control-flow comparison of UniXNU.efi and DarwinBoot.efi: the menu binary builds no pure-green constant and contains no matching band drawing, while the only producer of 0xFF00FF00 is DarwinEnter's fill, whose single caller is the ExitBootServices success path. The observed green band is therefore compatible with that fill (DARWINENTER_FILL_COMPATIBLE) and not with the menu (MENU_BAND_CONFIRMED ruled out); the orange top edge matches neither binary and stays inconclusive",
+      "label": "host-tested",
+      "evidence": [
+        {
+          "label": "host-tested",
+          "path": "docs/hardware/m1b-design-a-loader-disassembly.md"
+        }
+      ],
+      "limits": "Static analysis plus the existing photograph: the phone copies' hashes were not read back, the fill's runtime extent is unknown, and a green band proves loader code ran before the jump, not that the kernel executed any instruction"
     }
   ]
 }
