@@ -29,6 +29,7 @@ SELF_CONTAINED = (
     "test-bootargs-abi.py",
     "test-bootargs-window.py",
     "test-entry-beacon.py",
+    "test-xnu-beacon-workflow.py",
     "test-protected-writers.py",
     "test-early-marker.py",
     "test-early-map-arithmetic.py",
