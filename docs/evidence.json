@@ -1259,7 +1259,7 @@
     },
     {
       "id": "m1b-p0-final-closure",
-      "what": "P0 closure: deploy-early-map replaces kernel, adt and configuration only through write_protected with each volume root; the repository audit now judges every raw write by its resolved target instead of accepting any file that called authorise, with four synthetic negative cases; write_protected checks the rollback of a BaseException and reports RESTORE FAILED rather than swallowing it; the lock is cross-process and lives off any volume; volume identities are asked from the operating system instead of trusted as caller strings; and the installer backup-volume rule no longer requires an unmounted backup volume on hosts where it is absent",
+      "what": "P0 closure: deploy-early-map replaces kernel, adt and configuration only through write_protected with each volume root; the repository audit judges every raw write by its resolved target instead of accepting any file that called authorise, with four synthetic negative cases; write_protected checks the rollback of a BaseException and reports RESTORE FAILED; the lock is cross-process and lives off any volume; volume identities are asked from the operating system; and the four real defects the Linux validate job exposed (backup volume rule, caller-asserted presence, fallback path spelling, dropped drive letter) are fixed, with the verbose runner that made them visible",
       "label": "host-tested",
       "evidence": [
         {
@@ -1275,7 +1275,7 @@
           "path": "scripts/test-deploy-early-map.py"
         }
       ],
-      "limits": "Host tests only: no EFI/XNU build, no deployment, no handset. The loader ABI patch is still unverified by a real EDK2 build, and the Linux-only CI path of the installer was fixed by reasoning, not by running Linux locally"
+      "limits": "Host tests and a green CI validate job only: no EFI/XNU build, no deployment, no handset. The loader ABI patch is still unverified by a real EDK2 build"
     }
   ]
 }

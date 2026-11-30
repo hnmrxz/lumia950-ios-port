@@ -67,3 +67,38 @@ check-bootargs-window: 333 files 全过（3 条有理由豁免）
 
 未构建 EDK2/EFI/XNU；未运行任何部署脚本的真实写入；未连接 Lumia 950；未写 EFIESP/MainOS/microSD/eMMC；未改解锁状态；未格式化；未实施 B0/B1；未推进 SDHCI/GPT/APFS。
 `ci/darwinboot-bootargs-abi.patch` 仍未经真实 EDK2 构建验证。
+
+## 6. CI 结果
+
+| 运行 | 提交 | 结果 | 说明 |
+|---|---|---|---|
+| 46365671608 | `8ef8a0d` | ❌ validate | `test-native-install.py` 在 Linux 上失败（当时只有 tail 日志，看不到原因） |
+| 46367554441 | `5018778` | ❌ validate | 同一测试；`backup_root_ok` 逻辑已修，但真正原因仍未暴露 |
+| 46370082254 | `74cbe7f` | ❌ validate | 打开 `--verbose` 后看到真正 traceback：`authorise_object` 拿调用者的 `replace=True` 当"文件存在"，对不存在的路径求哈希 |
+| 46370880893 | `4326e8a` | ❌ validate | 存在性改由文件系统回答；下一个失败：`final readback mismatch`，因 fallback 写成 `EFI/BOOT/...` 而卷上是 `EFI/boot/...`（Linux 区分大小写） |
+| 46371569187 | `05bb8f9` | ❌ validate | fallback 改用 `phone_file()`；下一个失败：Windows 后端测试在 POSIX 上 `Path()` 丢掉了盘符 |
+| **46372504090** | **`52e99be`** | ✅ **success** | validate / efi-preflight / gicv2 / installer-windows 全绿；kernel、payload 等按本任务要求未触发 |
+
+五处失败都是**真实缺陷**，没有一处靠跳过测试或放宽断言解决：
+
+1. `backup_root_ok` 在备份卷未挂载时强制要求 `/Volumes/bludssd`（已改为仅挂载时使用它，嵌套检查始终生效）；
+2. `authorise_object` 用调用者的 `replace=True` 当存在性（已改为问文件系统）；
+3. fallback 写入用了 stage 的大小写（已改为卷上的实际路径）；
+4. Windows 后端测试的盘符被 `Path()` 丢弃（已改为读取调用者的路径对象）；
+5. 运行器只打印尾部 12 行（已改为 `--verbose`），否则以上 2-4 永远看不到。
+
+## 7. 外部备份如何被验证（可复核的判据）
+
+`write_protected()` 的判据链，任何一步失败都拒绝写入：
+
+1. 目标存在 ⇒ 复制到 `backup_dir/<name>.<sha12>.before`；同名已存在则**核验内容**，不符即拒绝覆盖；
+2. 校验副本 SHA-256 **等于**被替换对象；
+3. `prove_backup_is_external()`：`volume_root` 解析（realpath）后备份不得位于其内；或身份模式下**系统报告**的两侧卷身份必须不同；
+4. `authorise(backup_matches=对象, expect_sha=原哈希)`；
+5. 持锁复核目标哈希未变；写入；写后哈希必须等于源；
+6. 任一步失败 ⇒ 从已核验备份恢复并**再验哈希**；恢复失败 ⇒ `RESTORE FAILED` + 两条路径 + 原因（`BaseException` 亦然）。
+
+## 8. 本轮未做的事（再次明确）
+
+未构建 EDK2/EFI/XNU；未运行任何部署脚本的真实写入路径；未连接 Lumia 950；未写 EFIESP/MainOS/microSD；未写 eMMC；未改解锁状态；未格式化；未实施 B0/B1；未推进 SDHCI/GPT/APFS。
+`ci/darwinboot-bootargs-abi.patch` 仍未经真实 EDK2 构建验证。
