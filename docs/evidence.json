@@ -1292,6 +1292,18 @@
         }
       ],
       "limits": "Source and static tests only: the assembly has not been through a real XNU build, the loader's identity mapping of the panel address is assumed rather than proved, the framework start.s patch stores literal \\t escapes so its coexistence is deferred to a build, and a band proves only its own position"
+    },
+    {
+      "id": "m1b-handset-beacon-run",
+      "what": "Preparation only: the preconditions (build, machine-code audit, source hash equality, QEMU positive control, patch coexistence) that must all hold before one controlled Lumia 950 cold boot, the exact per-object deployment commands through the protected gate, the strict reading table for the blue/cyan/red bands, and the stop and rollback conditions",
+      "label": "source-reviewed",
+      "evidence": [
+        {
+          "label": "source-reviewed",
+          "path": "docs/hardware/m1b-handset-beacon-run.md"
+        }
+      ],
+      "limits": "A plan, not a result: no build, no deployment, no handset, no volume writes in this round"
     }
   ]
 }
