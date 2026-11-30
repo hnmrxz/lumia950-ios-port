@@ -82,15 +82,9 @@ jobs:
           python3 unixnu fetch xnu libplatform libdispatch AvailabilityVersions \
               libpthread corecrypto-2023 IOStorageFamily -D "$RUNNER_TEMP/device"
 
-          tree="$UNIXNU_OUT/lumia950/tree"
-          echo "UNIXNU_TREE=$tree" >> "$GITHUB_ENV"
-          # the fetch lays the source down in the tree and the first build prepares a work copy under .cache/xnu-work, so the path of the
-          # start.s that will be compiled is discovered rather than assumed
-          start=$(find "$tree" -path '*/osfmk/arm64/start.s' -print -quit)
-          [ -n "$start" ] || { echo "::error::no osfmk/arm64/start.s under $tree"; exit 1; }
-          echo "START_S=$start" >> "$GITHUB_ENV"
-          echo "the source to be compiled: $start"
-          sha256sum "$start" | tee "$GITHUB_WORKSPACE/start-before.sha256"
+          # The fetch populates out/feeds; the tree itself is unpacked by the first build, so the path of the start.s that will be compiled
+          # is discovered later, in the injection step, rather than assumed here.
+          echo "UNIXNU_TREE=$UNIXNU_OUT/lumia950/tree" >> "$GITHUB_ENV"
 
       - name: Install upstream's pthread builder
         run: |
@@ -126,6 +120,11 @@ jobs:
       - name: Inject the B0/B1 entry beacons
         run: |
           tree="$UNIXNU_OUT/lumia950/tree"
+          before=$(find "$tree" -path '*/osfmk/arm64/start.s' -print -quit)
+          [ -n "$before" ] || { echo "::error::no osfmk/arm64/start.s under $tree after the first build"; exit 1; }
+          echo "START_S=$before" >> "$GITHUB_ENV"
+          sha256sum "$before" | tee "$GITHUB_WORKSPACE/start-before.sha256"
+          echo "the source to be compiled: $before"
           case "${{ inputs.beacons }}" in
             b0)   flags="--b0" ;;
             b1)   flags="--b1" ;;
