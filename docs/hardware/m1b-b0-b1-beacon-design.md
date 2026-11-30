@@ -14,12 +14,12 @@
 ## 2. 实现（`ci/entry-beacon.py`，已提交）
 
 ```asm
-/* LUMIA_ENTRY_BEACON B0: row 200, colour 0x00ff0000 */
+/* LUMIA_ENTRY_BEACON B0: row 200, colour 0xFF0000FF */
 LUMIA_BEACON_B0:
 	movz	x9,  #(0x2f00)
 	movk	x9,  #(0x004d), lsl #16      // 0x004D2F00 = 0x400000 + 200*4320
-	movz	w10, #(0x0000)
-	movk	w10, #(0x00ff), lsl #16      // 蓝，BGRA
+	movz	w10, #(0x00ff)
+	movk	w10, #(0xff00), lsl #16      // 小端 BGRA: B=FF G=00 R=00, 第 4 字节待 GOP 确认
 	movz	x11, #(0x0438)              // 1080 像素 = 整屏宽
 1:	str	w10, [x9], #4
 	subs	x11, x11, #1
@@ -27,7 +27,9 @@ LUMIA_BEACON_B0:
 	dmb	sy
 ```
 
-B1 同构，行 **202**、色**青** `0x00FFFF00`，地址 `0x004D5200`。
+B1 同构，行 **202**、色**青** `0xFF00FFFF`（B=FF G=FF R=00），地址 `0x004D5200`。
+
+> 颜色值以 `ci/entry-beacon.py` 为准；本节早先写过的 `0x00ff0000`/`0x00FFFF00` 在 BGRA 下分别是**红**和**黄**，已废弃。第四字节的含义见 §7.2：小端拆分只能证明通道排列，若 GOP 的 `PixelFormat` 是 `PixelBlueGreenRedReserved8BitPerColor`，它就是 **reserved** 而不是 alpha。
 
 **约束逐条落地**：
 
@@ -41,7 +43,7 @@ B1 同构，行 **202**、色**青** `0x00FFFF00`，地址 `0x004D5200`。
 | 构建期选择 | `--b0` / `--b1`，默认不生成任何东西 |
 | 幂等 | `--apply` 二次运行不重复插入；`--check` 校验所请求的信标确实存在 |
 
-## 3. 测试（`scripts/test-entry-beacon.py`，9 条，全部通过）
+## 3. 测试（`scripts/test-entry-beacon.py`，18 条，全部通过）
 
 1. B0 位于 `LEXT(_start)` 与 `b EXT(start_first_cpu)` **之间**；
 2. B1 位于 `common_start:` 之后；
@@ -106,12 +108,17 @@ Loader 的 `Entry.S` 用 `stp` 写 `0xFF00FF00` 填满顶部区域；真机绿�
 0x00E03030 → 字节 30 30 E0 00 → B=0x30 G=0x30 R=0xE0 A=0x00   （现有红带）
 ```
 
+字节拆分证明的是**通道排列**（B/G/R 在前三字节），不证明第四字节的语义。第四字节在 Loader 的填充里是 `0xFF`，但它是 **alpha** 还是
+**reserved**，取决于 GOP 的 `PixelFormat`：若为 `PixelBlueGreenRedReserved8BitPerColor` 则第四字节是 reserved，`1` 只是"未使用"。
+本阶段按与 Loader 相同的 `0xFF` 打包（保证写入值与已有绿色/红色标记同一约定），并**不宣称**它是 alpha；GOP 的 `PixelFormat` 需从
+真机 EFI 报告读取后才能在文档里定性，此条列为第二阶段待办，不影响机器指令与内存对照。
+
 因此本轮**修正了此前写错的颜色**：
 
 | 信标 | 旧值（错） | 新值（BGRA，alpha=FF） | 通道 |
 |---|---|---|---|
-| B0 | `0x00FF0000` → 实际是**红** | **`0xFF0000FF`** | B=FF, G=00, R=00 → 蓝 |
-| B1 | `0x00FFFF00` → 实际是**黄** | **`0xFF00FFFF`** | B=FF, G=FF, R=00 → 青 |
+| B0 | `0x00FF0000` → 实际是**红** | **`0xFF0000FF`** | B=FF → 蓝；第 4 字节 = 0xFF（语义待 GOP 确认） |
+| B1 | `0x00FFFF00` → 实际是**黄** | **`0xFF00FFFF`** | B=FF, G=FF → 青；第 4 字节同上 |
 
 测试直接按字节拆通道，并把 Loader 的绿色常量一起断言，避免再次"按注释猜颜色"。
 
