@@ -700,6 +700,35 @@
       "A refusal is the likelier of the two if the tables are not shaped as the emulator's: the marker only draws once it has a leaf that covers the band, and it never splits a block.",
       "Nothing in this frame separates those two cases, and neither is handset evidence of BSD initialisation."
     ],
-    "discriminator": "If the menu still answers a keypress, the loader is alive and the jump did not take. If the panel ignores every key, control left the loader and the kernel is hung or looping with nothing on screen."
+    "discriminator": "If the menu still answers a keypress, the loader is alive and the jump did not take. If the panel ignores every key, control left the loader and the kernel is hung or looping with nothing on screen.",
+    "outcome": "The panel ignored every key: control left the loader. The loader's log lines appear after the countdown and end with 'hand-off to the kernel', with entry pa 0x27C05488, args pa 0x29AFC000, CurrentEL 1, SCTLR_EL1 0xC0100D (MMU on), TCR_EL1 0x2B000351B, ID_AA64MMFR0_EL1 0x1122 (PARange 2, 4 KiB granule). After that the panel never changed.",
+    "hypothesis_from_the_frame": "The loader maps low memory finer than 2 MiB -- consistent with the kernel image and framebuffer sharing a gigabyte -- so the marker's block slot held a page table, which the marker treated as a refusal (state 7) and drew nothing. That is now fixed: the table case is recognised and drawn through when every page the band touches is a valid page descriptor with AF set."
+  },
+  "handset_deploy_attempt_2": {
+    "when": "2026-11-30",
+    "artifact": {
+      "sha256": "d118143841de033e0824cf9ee5412648d153ee7f31397b245be2c721c229a0c9",
+      "build": "46335015612",
+      "commit": "b9da48d"
+    },
+    "qemu_six_forms": {
+      "off": 4,
+      "dry": 1,
+      "draw": 0,
+      "noclean": 0,
+      "notlbi": 0,
+      "selftest": 30
+    },
+    "replaced": {
+      "kernel": {
+        "before": "661770a93051a375087a26f0a4ac3a3aafe51a7403e2d76f9ed47eb171488139",
+        "backup": "out/handset-backup/kernel.macho.before-m1"
+      }
+    },
+    "config": "unchanged this time: the argument was already present",
+    "expected_reading": {
+      "band_at_rows_8_15": "the marker drew; 22 means it went through the loader's mapping, 0 that it made one",
+      "nothing_changed": "the marker still did not reach its draw, which points at something earlier than arm_init"
+    }
   }
 }
