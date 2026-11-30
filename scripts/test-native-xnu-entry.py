@@ -774,6 +774,18 @@ def run(args):
                                     connection, int(address, 16), int(size or "16", 0)).hex()
                             except ValueError as error:
                                 report["read"][spec] = f"unreadable: {error}"
+                    if args.read_physical:
+                        # The GDB stub translates virtual addresses and faults on an address the current page tables do not map;
+                        # pmemsave reads the emulator's physical memory, which is what a store made with the MMU off wrote to.
+                        report["read_physical"] = {}
+                        for spec in args.read_physical:
+                            address, _, size = spec.partition(":")
+                            try:
+                                blob = save_physical_memory(monitor_port, int(address, 16), int(size or "16", 0),
+                                                            directory / f"phys-{int(address, 16):x}.bin")
+                                report["read_physical"][spec] = blob.hex()
+                            except (ValueError, OSError) as error:
+                                report["read_physical"][spec] = f"unreadable: {error}"
                     try:
                         elr = int(report["system_registers"].get("elr_el1", "0"), 16)
                         report["fault_elr_symbol"] = nearest_symbol(names, elr) if elr else None
@@ -922,6 +934,10 @@ def main():
     parser.add_argument("--read-at", action="append", default=[], metavar="ADDRESS:BYTES",
                         help="dump the bytes at a raw kernel virtual address when the run stops "
                              "(for example a panic format string); repeatable")
+    parser.add_argument("--read-physical", action="append", default=[], metavar="ADDRESS:BYTES",
+                        help="dump the bytes at a raw PHYSICAL address with the monitor's pmemsave when the run stops; this is "
+                             "how a store made with the MMU off is verified, where the GDB stub's virtual reads would fault; "
+                             "repeatable")
     parser.add_argument("--adt-profile",
                         help="regenerate the ADT in the ESP copy from this board.toml profile "
                              "(for example qemu, whose GIC sits at 0x08000000); the staged tree "

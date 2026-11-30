@@ -1304,6 +1304,38 @@
         }
       ],
       "limits": "A plan, not a result: no build, no deployment, no handset, no volume writes in this round"
+    },
+    {
+      "id": "m1b-b0-b1-phase2-build",
+      "what": "Phase 2 build: the XNU-only workflow compiled the pinned tree with the 16.x patch and both entry beacons in one run (kernel build exit 0), the injected start.s hash equals the compiled start.s hash, and the linked image is recorded with its SHA256, symbol addresses and disassembly",
+      "label": "kernel-linked",
+      "evidence": [
+        {
+          "label": "kernel-linked",
+          "path": "docs/hardware/m1b-b0-b1-phase2-build-qemu.md"
+        },
+        {
+          "label": "host-tested",
+          "path": "scripts/check-beacon-macho.py"
+        }
+      ],
+      "limits": "One source build on a macOS runner: no EFI, no prelink, no deployment, no handset"
+    },
+    {
+      "id": "m1b-b0-b1-phase2-qemu",
+      "what": "Phase 2 QEMU control: the same image (SHA256 db3d4090) boots to arm_vm_init under QEMU, and breakpoints at the two beacon stores show x9 holding the expected row address and w10 the expected colour for B0 and B1",
+      "label": "QEMU-tested",
+      "evidence": [
+        {
+          "label": "QEMU-tested",
+          "path": "docs/hardware/m1b-b0-b1-phase2-build-qemu.md"
+        },
+        {
+          "label": "QEMU-tested",
+          "path": "scripts/qemu-beacon-check.py"
+        }
+      ],
+      "limits": "Emulation only: the row address is below the emulator RAM base, so the store is not observable in memory; this says nothing about the handset framebuffer mapping and is not a handset boot"
     }
   ]
 }

@@ -62,8 +62,16 @@ class QemuBeaconCheckTests(unittest.TestCase):
     def test_the_framebuffer_note_is_part_of_the_contract(self):
         text = (ROOT / "scripts" / "qemu-beacon-check.py").read_text(encoding="utf-8")
         self.assertIn("framebuffer_note", text)
-        self.assertIn("not that the phone's identity mapping holds", text.replace("\n", " "))
+        self.assertIn("does not prove the panel's identity mapping", " ".join(text.split()))
+        self.assertIn("memory_row_observable", text)
+        self.assertIn("registers_at_the_store_ok", text)
         self.assertIn("EMULATION ONLY", text)
+
+    def test_a_row_below_the_ram_base_is_not_a_read_back(self):
+        """The pass condition must not treat an all-zero non-RAM read as a memory observation."""
+        text = (ROOT / "scripts" / "qemu-beacon-check.py").read_text(encoding="utf-8")
+        self.assertIn("address >= ram_base", text)
+        self.assertIn("memory_row_observable", text)
 
 
 if __name__ == "__main__":

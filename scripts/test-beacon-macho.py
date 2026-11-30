@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Tests for scripts/check-beacon-macho.py on synthetic llvm-objdump output.
 
-The real gate runs on the macOS runner against the linked image. What can be tested here is the decision logic: the exact nine-instruction
-sequence is required, once, behind the right symbol, and every deviation -- a changed colour, a changed row, a missing beacon, a write to a
-kernel register, an empty disassembly -- has to fail rather than print a warning.
+The real gate runs against the linked image (see out/xnu-beacon/beacon-macho.txt for the phase-2 result). What is tested here is the decision
+logic: the exact nine instructions are required, once, as the first code after the right symbol, and every deviation -- a changed colour, a changed
+row, a missing beacon, a second copy, a write to a kernel register, an unreadable disassembly -- fails rather than warns.
 """
 
 from __future__ import annotations
@@ -26,22 +26,23 @@ def load():
     return module
 
 
-def instruction(address: int, text: str) -> str:
-    return f"{address:x}:\td2800009 \t{text.replace(' ', '\t', 1)}"
+def instruction(address: int, mnemonic: str, operands: str) -> str:
+    """The shape llvm-objdump produces: address, encoding, then tab-separated mnemonic and operands."""
+    return f"{address:x}: d503201f     \t{mnemonic}\t{operands}"
 
 
-def sequence(row: int, colour: int, start: int) -> list[str]:
+def beacon(row: int, colour: int, start: int) -> list[str]:
     address = 0x400000 + row * 4320
     return [
-        instruction(start + 0x00, f"movz\tx9, #0x{address & 0xFFFF:x}"),
-        instruction(start + 0x04, f"movk\tx9, #0x{(address >> 16) & 0xFFFF:x}, lsl #16"),
-        instruction(start + 0x08, f"movz\tw10, #0x{colour & 0xFFFF:x}"),
-        instruction(start + 0x0C, f"movk\tw10, #0x{(colour >> 16) & 0xFFFF:x}, lsl #16"),
-        instruction(start + 0x10, f"movz\tx11, #0x{1080:x}"),
-        instruction(start + 0x14, "str\tw10, [x9], #4"),
-        instruction(start + 0x18, "subs\tx11, x11, #1"),
-        instruction(start + 0x1C, "b.ne\t0x1000"),
-        instruction(start + 0x20, "dmb\tsy"),
+        instruction(start + 0x00, "mov", f"x9, #0x{address & 0xFFFF:x}"),
+        instruction(start + 0x04, "movk", f"x9, #0x{(address >> 16) & 0xFFFF:x}, lsl #16"),
+        instruction(start + 0x08, "mov", f"w10, #0x{colour & 0xFFFF:x}"),
+        instruction(start + 0x0C, "movk", f"w10, #0x{(colour >> 16) & 0xFFFF:x}, lsl #16"),
+        instruction(start + 0x10, "mov", "x11, #0x438"),
+        instruction(start + 0x14, "str", "w10, [x9], #0x4"),
+        instruction(start + 0x18, "subs", "x11, x11, #0x1"),
+        instruction(start + 0x1C, "b.ne", f"0x{start + 0x14:x} <common+0x14>"),
+        instruction(start + 0x20, "dmb", "sy"),
     ]
 
 
@@ -59,13 +60,14 @@ class BeaconMachoTests(unittest.TestCase):
         return path
 
     def full(self, b0=True, b1=True) -> str:
-        lines = ["(__TEXT,__text) section"] + [f"{0x100000000 + 4 * i:x}:\td503201f \tnop" for i in range(4)]
+        lines = ["Disassembly of mach.development.bcm2837.unstripped:"]
+        lines += [f"{0x100000000 + 4 * i:x}: d503201f     \tnop" for i in range(4)]
+        lines += [f"{0x100001000:x} <__start>:"] if b0 else []
         if b0:
-            lines += sequence(200, 0xFF0000FF, 0x100001000)
+            lines += beacon(200, 0xFF0000FF, 0x100001000)
+        lines += [f"{0x100002000:x} <common_start>:"] if b1 else []
         if b1:
-            lines += sequence(202, 0xFF00FFFF, 0x100002000)
-        lines += ["0000000100001000 (__TEXT,__text) _start",
-                  "0000000100002000 (__TEXT,__text) _common_start"]
+            lines += beacon(202, 0xFF00FFFF, 0x100002000)
         return "\n".join(lines) + "\n"
 
     def test_both_beacons_pass(self):
@@ -73,7 +75,7 @@ class BeaconMachoTests(unittest.TestCase):
         self.assertTrue(report["ok"], report)
         self.assertEqual(report["beacons"]["B0"]["occurrences"], 1)
         self.assertEqual(report["beacons"]["B1"]["occurrences"], 1)
-        self.assertEqual(report["beacons"]["B0"]["offset_from_start"], 0, "B0 is the first code after _start")
+        self.assertEqual(report["beacons"]["B0"]["offset_from_start"], 0, "B0 is the first code after __start")
         self.assertEqual(report["beacons"]["B1"]["offset_from_common_start"], 0)
 
     def test_no_beacon_expected_passes_on_a_clean_image(self):
@@ -86,23 +88,23 @@ class BeaconMachoTests(unittest.TestCase):
         self.assertEqual(report["missing"], ["B1"])
 
     def test_a_wrong_colour_fails(self):
-        text = self.full().replace("#0xff00", "#0xffff", 1)      # B0's blue half changed to yellow
+        text = self.full().replace("#0xff00, lsl #16", "#0xffff, lsl #16", 1)
         report = self.checker.check(self.write(text), "both")
         self.assertFalse(report["ok"], "a different stored value is not the beacon")
 
     def test_a_wrong_row_fails(self):
-        text = self.full().replace("#0x2f00", "#0x3000", 1)      # row 200 address replaced
+        text = self.full().replace("#0x2f00", "#0x3000", 1)
         report = self.checker.check(self.write(text), "both")
         self.assertFalse(report["ok"])
 
     def test_a_duplicated_sequence_fails(self):
-        text = self.full() + "\n".join(sequence(200, 0xFF0000FF, 0x100003000)) + "\n"
+        text = self.full() + "\n".join(beacon(200, 0xFF0000FF, 0x100003000)) + "\n"
         report = self.checker.check(self.write(text), "both")
         self.assertFalse(report["ok"])
         self.assertIn("copies", report["beacons"]["B0"].get("problem", ""))
 
     def test_a_beacon_that_writes_a_kernel_register_fails(self):
-        text = self.full().replace("movz\tx11,\t#0x438", "movz\tx0,\t#0x438", 1)
+        text = self.full().replace("mov\tx11, #0x438", "mov\tx0, #0x438", 1)
         report = self.checker.check(self.write(text), "both")
         self.assertFalse(report["ok"])
 
@@ -112,13 +114,12 @@ class BeaconMachoTests(unittest.TestCase):
         self.assertTrue(report["problems"])
 
     def test_a_beacon_moved_away_from_its_symbol_fails(self):
-        text = "\n".join(["(__TEXT,__text) section",
-                          *["%x:\t00000000 \tnop" % (0x100001000 + 4 * i) for i in range(16)],
-                          *sequence(200, 0xFF0000FF, 0x100001040),
-                          *sequence(202, 0xFF00FFFF, 0x100002000),
-                          "0000000100001000 (__TEXT,__text) _start",
-                          "0000000100002000 (__TEXT,__text) _common_start"]) + "\n"
-        report = self.checker.check(self.write(text), "both")
+        lines = [f"{0x100001000:x} <__start>:"]
+        lines += [f"{0x100001000 + 4 * i:x}: d503201f     \tnop" for i in range(16)]
+        lines += beacon(200, 0xFF0000FF, 0x100001040)
+        lines += [f"{0x100002000:x} <common_start>:"]
+        lines += beacon(202, 0xFF00FFFF, 0x100002000)
+        report = self.checker.check(self.write("\n".join(lines) + "\n"), "both")
         self.assertFalse(report["ok"])
 
     def test_the_cli_exit_code_is_the_decision(self):
