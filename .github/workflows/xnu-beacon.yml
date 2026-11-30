@@ -26,6 +26,7 @@ jobs:
     timeout-minutes: 360
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      UNIXNU_OUT: ${{ github.workspace }}/out
       UNIXNU_LIBPTHREAD_COMMIT: ba8e1488a0e6848b710c5daad2e226f66cfed656
       PYTHONPATH: ${{ github.workspace }}/ci-tools
     steps:
@@ -153,17 +154,28 @@ jobs:
           cp "$image" "$GITHUB_WORKSPACE/mach.development.bcm2837.unstripped"
           stat -f '%z bytes' "$image"
 
-      - name: Show the beacon instructions in the linked Mach-O
+      - name: Disassemble the linked image and keep the version that made it
         run: |
           image="$GITHUB_WORKSPACE/mach.development.bcm2837.unstripped"
-          arm64e=$(xcrun -f llvm-objdump 2>/dev/null || command -v llvm-objdump || true)
-          [ -n "$arm64e" ] || { echo "::error::no llvm-objdump on the runner"; exit 1; }
-          "$arm64e" --version
-          "$arm64e" -d --no-show-raw-insn "$image" > "$GITHUB_WORKSPACE/kernel.disasm.txt" || true
-          grep -n -B4 -A16 'LUMIA_BEACON_B0\|LUMIA_BEACON_B1' "$GITHUB_WORKSPACE/kernel.disasm.txt" | head -120 || true
-          # the panels the beacon writes: 0x004D2F00 (row 200) and 0x004D5200 (row 202)
-          grep -n '4d2f00\|4d5200' "$GITHUB_WORKSPACE/kernel.disasm.txt" | head -20 || true
-          "$arm64e" -t "$image" | grep -i 'start' | head -20 || true
+          objdump=$(xcrun -f llvm-objdump 2>/dev/null || command -v llvm-objdump)
+          [ -n "$objdump" ] || { echo "::error::no llvm-objdump on the runner"; exit 1; }
+          "$objdump" --version | tee "$GITHUB_WORKSPACE/objdump-version.txt"
+          set -o pipefail
+          "$objdump" -d "$image" > "$GITHUB_WORKSPACE/kernel.disasm.txt" 2> "$GITHUB_WORKSPACE/kernel.disasm.err"
+          "$objdump" -t "$image" > "$GITHUB_WORKSPACE/kernel.symbols.txt" 2>> "$GITHUB_WORKSPACE/kernel.disasm.err"
+          cat "$GITHUB_WORKSPACE/kernel.disasm.txt" "$GITHUB_WORKSPACE/kernel.symbols.txt" > "$GITHUB_WORKSPACE/kernel.disasm+symbols.txt"
+          grep -E '(_start|_common_start)$' "$GITHUB_WORKSPACE/kernel.symbols.txt" | head -10 || true
+
+      - name: Prove the linked image carries the requested beacons
+        # Hard gate. A label in start.s is not evidence: the checker requires the exact nine-instruction sequence of each requested
+        # beacon, once, at the expected target address, with the expected stored value, as the first code after its symbol, and it
+        # refuses any sequence that writes x0-x3/SP/LR. A missing disassembly, a missing beacon or a changed instruction fails the job.
+        run: |
+          python3 "$GITHUB_WORKSPACE/scripts/check-beacon-macho.py" \
+            --disasm "$GITHUB_WORKSPACE/kernel.disasm+symbols.txt" \
+            --expect "${{ inputs.beacons }}" \
+            --json "$GITHUB_WORKSPACE/beacon-macho.json" \
+            | tee "$GITHUB_WORKSPACE/beacon-macho.txt"
 
       - name: Keep the phase-2 evidence
         if: always()
@@ -177,6 +189,11 @@ jobs:
             start-before.sha256
             start-after.sha256
             start-after.s
+            beacon-macho.json
+            beacon-macho.txt
+            objdump-version.txt
+            kernel.disasm.err
+            kernel.symbols.txt
             kernel.sha256
             kernel.log
             kernel.disasm.txt

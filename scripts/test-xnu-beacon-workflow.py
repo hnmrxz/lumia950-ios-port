@@ -58,6 +58,28 @@ class XnuBeaconWorkflowTests(unittest.TestCase):
                           "install-native-bringup", "swap-loader"):
             self.assertNotIn(forbidden, self.text, f"a build workflow must not reach a device: found {forbidden}")
 
+    def test_the_macho_gate_is_hard(self):
+        """P1: the audit must decide the job, not a grep that tolerates a miss."""
+        gate = next(step for step in self.steps() if "Prove the linked image" in step.get("name", ""))
+        body = str(gate.get("run", ""))
+        self.assertIn("check-beacon-macho.py", body)
+        self.assertIn("--expect", body)
+        self.assertNotIn("|| true", body, "a tolerated failure is not a gate")
+        self.assertNotIn("continue-on-error", str(gate), "and the step may not be allowed to fail")
+        disasm = next(step for step in self.steps() if "Disassemble the linked image" in step.get("name", ""))
+        disasm_body = str(disasm.get("run", ""))
+        self.assertIn("llvm-objdump", disasm_body)
+        self.assertIn("set -o pipefail", disasm_body)
+        self.assertNotIn("|| true", disasm_body.replace('head -10 || true', ''))
+
+    def test_the_record_step_keeps_the_source_identity(self):
+        names = [step.get("name", "") for step in self.steps()]
+        self.assertIn("Record what is being built", names)
+        record = next(step for step in self.steps() if step.get("name") == "Record what is being built")
+        body = str(record.get("run", ""))
+        for expected in ("git rev-parse HEAD", "xcodebuild -version", "sw_vers"):
+            self.assertIn(expected, body)
+
 
 if __name__ == "__main__":
     sys.exit(unittest.main())

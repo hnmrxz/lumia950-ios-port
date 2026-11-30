@@ -30,6 +30,7 @@ SELF_CONTAINED = (
     "test-bootargs-window.py",
     "test-entry-beacon.py",
     "test-xnu-beacon-workflow.py",
+    "test-beacon-macho.py",
     "test-protected-writers.py",
     "test-early-marker.py",
     "test-early-map-arithmetic.py",
