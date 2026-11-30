@@ -120,6 +120,85 @@ class EntryBeaconTests(unittest.TestCase):
         self.assertEqual(self.apply("--b0", "--b1"), 0)
         self.assertEqual(self.text().count("LUMIA_ENTRY_BEACON"), once.count("LUMIA_ENTRY_BEACON"))
 
+    # ------------------------------------------------------------------ P0-A: staged apply, exact set on check
+    def test_b0_then_b1(self):
+        self.assertEqual(self.apply("--b0"), 0)
+        self.assertEqual(self.beacon.present(self.text()), {"B0"})
+        self.assertEqual(self.apply("--b1"), 0)
+        self.assertEqual(self.beacon.present(self.text()), {"B0", "B1"})
+        self.assertEqual(self.beacon.main(["--root", str(self.root), "--b0", "--b1", "--check"]), 0)
+
+    def test_b1_then_b0(self):
+        self.assertEqual(self.apply("--b1"), 0)
+        self.assertEqual(self.beacon.present(self.text()), {"B1"})
+        self.assertEqual(self.apply("--b0"), 0)
+        self.assertEqual(self.beacon.present(self.text()), {"B0", "B1"})
+        self.assertEqual(self.beacon.main(["--root", str(self.root), "--b0", "--b1", "--check"]), 0)
+
+    def test_repeated_apply_does_not_duplicate(self):
+        self.assertEqual(self.apply("--b0", "--b1"), 0)
+        first = self.text()
+        self.assertEqual(self.apply("--b0", "--b1"), 0)
+        self.assertEqual(self.text().count("LUMIA_ENTRY_BEACON"), first.count("LUMIA_ENTRY_BEACON"))
+        self.assertEqual(self.text().count("LUMIA_BEACON_B0"), 1)
+        self.assertEqual(self.text().count("LUMIA_BEACON_B1"), 1)
+
+    def test_asking_for_b0_alone_never_creates_b1(self):
+        self.assertEqual(self.apply("--b0"), 0)
+        self.assertEqual(self.beacon.present(self.text()), {"B0"})
+        self.assertNotIn("LUMIA_BEACON_B1", self.text())
+
+    def test_check_fails_when_one_of_two_requested_is_missing(self):
+        self.assertEqual(self.apply("--b0"), 0)
+        self.assertEqual(self.beacon.main(["--root", str(self.root), "--b0", "--b1", "--check"]), 1,
+                         "B1 was requested and is absent")
+        self.assertEqual(self.apply("--b1"), 0)
+        self.assertEqual(self.beacon.main(["--root", str(self.root), "--b0", "--b1", "--check"]), 0)
+
+    # ------------------------------------------------------------------ P0-B: the colour is the loader's BGRA packing
+    def test_the_colours_are_bgra_with_the_loader_alpha(self):
+        """The loader fills with 0xFF00FF00 -> bytes 00 FF 00 FF = B=00 G=FF R=00 A=FF. The beacons must pack the same way."""
+        def channels(value: int) -> tuple[int, int, int, int]:
+            return (value & 0xFF, (value >> 8) & 0xFF, (value >> 16) & 0xFF, (value >> 24) & 0xFF)
+
+        self.assertEqual(channels(0xFF00FF00), (0x00, 0xFF, 0x00, 0xFF), "the loader's green is a little-endian BGRA value")
+        self.assertEqual(channels(self.beacon.B0_COLOUR), (0xFF, 0x00, 0x00, 0xFF), "B0 must be blue: B=FF, G=00, R=00")
+        self.assertEqual(channels(self.beacon.B1_COLOUR), (0xFF, 0xFF, 0x00, 0xFF), "B1 must be cyan: B=FF, G=FF, R=00")
+
+    def test_the_emitted_immediates_carry_those_channels(self):
+        self.assertEqual(self.apply("--b0", "--b1"), 0)
+        for label, colour in (("B0", self.beacon.B0_COLOUR), ("B1", self.beacon.B1_COLOUR)):
+            block = self.block(label)
+            low = int(re.search(r"movz\s+w10, #\(0x([0-9a-f]+)\)", block).group(1), 16)
+            high = int(re.search(r"movk\s+w10, #\(0x([0-9a-f]+)\), lsl #16", block).group(1), 16)
+            self.assertEqual((high << 16) | low, colour, f"{label} must emit 0x{colour:08x}")
+
+    # ------------------------------------------------------------------ P0-D: the insertion context, not just string offsets
+    def test_b1_follows_real_stack_and_lr_setup(self):
+        """Before common_start the kernel sets the stacks and loads arm_init into lr; the test checks both, not the label alone."""
+        self.assertEqual(self.apply("--b1"), 0)
+        text = self.text()
+        common = text.index("common_start:")
+        self.assertLess(text.index("mov\t\tsp, x0"), common, "the exception stack pointer is set before common_start")
+        self.assertLess(text.index("msr\t\tSPSel, #1"), common, "SP_EL1 is selected before common_start")
+        self.assertLess(text.index("adrp\tlr, EXT(arm_init)@page"), common, "arm_init is addressed before common_start")
+        self.assertLess(text.index("add\t\tlr, lr, EXT(arm_init)@pageoff"), common,
+                        "and lr points at arm_init before common_start")
+        self.assertLess(common, text.index("LUMIA_BEACON_B1"))
+
+    def test_b0_is_inside_the_entry_symbol_not_before_it(self):
+        self.assertEqual(self.apply("--b0"), 0)
+        text = self.text()
+        entry = text.index("LEXT(_start)")
+        self.assertLess(entry, text.index("LUMIA_BEACON_B0"))
+        self.assertLess(text.index("LUMIA_BEACON_B0"), text.index("b\tEXT(start_first_cpu)"))
+        self.assertLess(text.index("LUMIA_BEACON_B0"), text.index("LEXT(start_first_cpu)"),
+                        "and before the kernel body begins")
+        label_end = text.index("\n", entry) + 1
+        between = text[label_end:text.index("LUMIA_BEACON_B0")].strip()
+        self.assertRegex(between, r"^/\*.*\*/$", "only the beacon's own comment sits between the label and the beacon body")
+        self.assertEqual(between.count("/*"), 1, "and it is one comment, not instructions")
+
 
 if __name__ == "__main__":
     unittest.main()

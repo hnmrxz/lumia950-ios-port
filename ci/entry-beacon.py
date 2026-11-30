@@ -25,14 +25,16 @@ import re
 import sys
 
 MARKER = "LUMIA_ENTRY_BEACON"
+B0_LABEL = "LUMIA_BEACON_B0"
+B1_LABEL = "LUMIA_BEACON_B1"
 PANEL_PA = 0x00400000
 STRIDE = 4320
 WIDTH = 1080
 
 B0_ROW = 200
 B1_ROW = 202
-B0_COLOUR = 0x00FF0000      # BGRA: blue
-B1_COLOUR = 0x00FFFF00      # BGRA: cyan
+B0_COLOUR = 0xFF0000FF      # BGRA little-endian: B=FF G=00 R=00 A=FF -> blue
+B1_COLOUR = 0xFF00FFFF      # BGRA little-endian: B=FF G=FF R=00 A=FF -> cyan
 
 
 def band(row: int, colour: int, label: str) -> str:
@@ -70,36 +72,56 @@ def candidates(roots: list[pathlib.Path]) -> list[pathlib.Path]:
     return found
 
 
+def present(text: str) -> set[str]:
+    """Which beacons the file actually carries."""
+    found = set()
+    if B0_LABEL in text:
+        found.add("B0")
+    if B1_LABEL in text:
+        found.add("B1")
+    return found
+
+
 def apply_to(path: pathlib.Path, b0: bool, b1: bool) -> tuple[bool, str]:
+    """Add only the beacons that are requested and missing, so --b0 and then --b1 both work."""
     text = path.read_text(encoding="utf-8", errors="replace")
-    if MARKER in text:
-        return True, "already carries the beacons"
-    if b0:
-        # the entry symbol is _start, whose only instruction is "b start_first_cpu"; the beacon goes immediately after that label so it runs
-        # before the branch, not after it
+    wanted = {name for name, wanted_flag in (("B0", b0), ("B1", b1)) if wanted_flag}
+    already = present(text)
+    added = []
+    if "B0" in wanted and "B0" not in already:
         match = re.search(r"(?m)^LEXT\(_start\)\s*$", text)
         if match is None:
             return False, "skipped: no _start entry label"
         insert = match.end() + 1
         text = text[:insert] + B0 + "\n" + text[insert:]
-    if b1:
+        added.append("B0")
+    if "B1" in wanted and "B1" not in already:
         anchor = "common_start:"
         if anchor not in text:
             return False, "skipped: no common_start label"
         text = text.replace(anchor, anchor + "\n" + B1.strip("\n"), 1)
+        added.append("B1")
+    if not added:
+        return True, f"already carries {sorted(already) or 'nothing'}; nothing to add"
     path.write_text(text, encoding="utf-8")
-    return True, "patched"
+    return True, f"added {added}"
 
 
 def check(path: pathlib.Path, b0: bool, b1: bool) -> tuple[bool, str]:
+    """The file's beacon set must be exactly the requested set."""
     text = path.read_text(encoding="utf-8", errors="replace")
-    if b0 and LUMIA_LABEL("B0") not in text:
-        return False, "B0 was requested and is not in the file"
-    if b1 and LUMIA_LABEL("B1") not in text:
-        return False, "B1 was requested and is not in the file"
-    if not b0 and not b1 and MARKER in text:
-        return False, "a beacon is present although none was requested"
-    return True, "ok"
+    wanted = {name for name, wanted_flag in (("B0", b0), ("B1", b1)) if wanted_flag}
+    found = present(text)
+    if found != wanted:
+        missing = sorted(wanted - found)
+        extra = sorted(found - wanted)
+        detail = []
+        if missing:
+            detail.append(f"missing {missing}")
+        if extra:
+            detail.append(f"unrequested {extra}")
+        return False, "beacon set mismatch: " + ", ".join(detail)
+    return True, f"ok ({sorted(found) or 'no beacons'})"
 
 
 def main(argv: list[str] | None = None) -> int:

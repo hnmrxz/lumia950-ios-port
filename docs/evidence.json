@@ -1279,7 +1279,7 @@
     },
     {
       "id": "m1b-b0-b1-beacon",
-      "what": "B0/B1 entry beacons: an injector writes a blue band at panel row 200 inside _start before the first branch and a cyan band at row 202 in common_start, using only x9/x10/x11 with no stack, no arguments, no call and no register the kernel needs; nine static tests pin the placement, the register discipline, the address arithmetic and the rows chosen to stay outside the green bar and the red band",
+      "what": "B0/B1 entry beacons: an injector writes a blue band at panel row 200 inside _start before the first branch and a cyan band at row 202 in common_start, using only x9/x10/x11 with no stack, no arguments and no call; eighteens static tests cover staged apply (B0 then B1 and the reverse, no duplication, no accidental B1, set equality on --check), the BGRA packing taken from the loader's own pixels (blue 0xFF0000FF, cyan 0xFF00FFFF), and the real insertion context including the stack and lr setup that precedes common_start",
       "label": "host-tested",
       "evidence": [
         {
@@ -1291,7 +1291,7 @@
           "path": "scripts/test-entry-beacon.py"
         }
       ],
-      "limits": "Source and static tests only: the assembly has not been through a real XNU build, no QEMU positive control was run, and a band proves only its own position"
+      "limits": "Source and static tests only: the assembly has not been through a real XNU build, the loader's identity mapping of the panel address is assumed rather than proved, the framework start.s patch stores literal \\t escapes so its coexistence is deferred to a build, and a band proves only its own position"
     }
   ]
 }
