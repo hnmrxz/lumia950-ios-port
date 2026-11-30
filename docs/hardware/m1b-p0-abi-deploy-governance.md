@@ -2,6 +2,11 @@
 
 2026-11-30。**允许改源码与测试，未构建、未部署、未连接手机、未写任何卷。**
 
+> 复核补充见 `docs/hardware/m1b-p0-supplement-write-gate.md`（2026-11-30 复核 `25891e1` 之后的四个缺口：命令行写入窗口、
+> 写入异常回滚、外部备份证明、并发与授权绑定）。本文中与补充文档冲突的表述，以补充文档为准：命令行不再只由
+> `test-bootargs-abi.py` 的布局计算保证，而是由每个生产者在写入前拒绝超长行；`install-native-bringup.py` 也不再是
+> "文档记录为例外"，它的每对象授权已经折进闸门。
+
 ## 1. boot_args ABI 对齐报告
 
 | 项 | pinned XNU (`xnu-8796.141.3`, `pexpert/pexpert/arm64/boot.h`) | loader（改前） | loader（改后） |
@@ -38,7 +43,8 @@ DarwinBoot 补丁之后应用；补丁把 `CommandLine[1024]` 改为 `[608]`，�
 | `sizeof` | `0x2E0` | `0x2E0` |
 
 **命令行规则**（`scripts/bootargs.py: validate_command_line`）：UTF-8 字节数 ≤ 607（留 NUL），禁止内嵌 NUL，**超长直接拒绝而非截断**
-——截断会把问题推到一个恰好是 `start.s` 读 `bootFlags` 的边界上。
+——截断会把问题推到一个恰好是 `start.s` 读 `bootFlags` 的边界上。这条规则由**每个生产者**在写入前调用（stager、配置检查器、
+实验脚本、`deploy-early-map.py` 的 token 追加），并由 `scripts/check-bootargs-window.py` 审计全仓库，详见补充文档第 1 节。
 
 ## 2. 部署写入调用图（P0-B 前 / 后）
 
@@ -49,7 +55,7 @@ DarwinBoot 补丁之后应用；补丁把 `CommandLine[1024]` 改为 `[608]`，�
 | `deploy-mainos-payload.py` | `MainOS: EFI/UniXNU/Payloads/**` | ❌ 直接 `copy2`，备份在手机侧 | ✅ **每个文件一个决策**，备份在 `--backup-dir`（外部） |
 | `deploy-early-map.py` | 内核 + adt + 配置 | ✅ 已修 | 不变 |
 | `phone-install.py` / `update-native-bringup.py` | EFI 树 | ✅ | 不变 |
-| `install-native-bringup.py` | 整卷 | 自建强模型（卷身份 + 5 哈希 + 外部备份 + 回读） | 不变，文档记录为例外 |
+| `install-native-bringup.py` | 整卷 | 自建强模型（卷身份 + 5 哈希 + 外部备份 + 回读） | 保留该模型；**每对象授权已折进闸门**（每对象恢复副本 + `authorise` + 回滚删除授权），见补充文档 4.3 |
 
 **共享实现**：`scripts/boot-chain-io.py: write_protected()` ——
 ①目的存在则复制到 `backup_dir`（文件名含原哈希前 12 位，故第二次写不会覆盖第一次的恢复文件）；

@@ -223,7 +223,9 @@ jobs:
               scripts/test-probe-qemu.py scripts/test-handoff-qemu.py scripts/adreno-firmware.py \
               scripts/test-gpu-tools.py scripts/prepare-armcpu.py scripts/test-armcpu-patch.py \
               scripts/check-oem-scm-profile.py scripts/test-oem-scm-profile.py \
-              scripts/test-gicv2-qemu.py scripts/probe_fat.py scripts/test-probe-fat.py
+              scripts/test-gicv2-qemu.py scripts/probe_fat.py scripts/test-probe-fat.py \
+              scripts/check-bootargs-window.py scripts/test-bootargs-window.py scripts/bootargs.py \
+              scripts/boot-chain-io.py scripts/check-protected-writers.py scripts/test-protected-writers.py
           bash -n scripts/build-payload.sh scripts/build-probe.sh scripts/test-probe.sh scripts/test-gpu.sh scripts/test-storage.sh \
               scripts/test-gicv2.sh scripts/build-gicv2-test.sh scripts/test-report.sh scripts/test-ramblock.sh
 
@@ -325,12 +327,17 @@ jobs:
           python3 scripts/test-doc-references.py
           python3 scripts/check-doc-references.py
 
-      - name: No protected writer bypasses the gate
-        # P0-B: every script that can replace EFI/UniXNU/**, BOOTAA64.EFI, bootarm.efi, BootShim.efi, UEFI.elf or the BCD has to go through
-        # scripts/boot-chain-io.py, because that is the only place a backup, a matching hash, a reason and a verification are recorded.
+      - name: No protected writer bypasses the gate, and no command line outgrows the ABI
+        # P0-B/C/D: every writer that can reach EFI/UniXNU/**, BOOTAA64.EFI, bootarm.efi, BootShim.efi, UEFI.elf or the BCD has to go through
+        # scripts/boot-chain-io.py, because that is the only place a backup (proved to be outside the volume), a matching hash, a reason and
+        # a verification are recorded. The audit reads shell, PowerShell and workflow files as well as Python: a `cp`, a `dd` and an
+        # `os.replace` replace a protected object just as a `copy2` does.
+        # P0-A: scripts/bootargs.py owns the 608-byte command-line window, and the second audit fails on anything that restates it.
         run: |
           python3 scripts/check-protected-writers.py
           python3 scripts/test-protected-writers.py
+          python3 scripts/check-bootargs-window.py
+          python3 scripts/test-bootargs-window.py
           python3 scripts/test-bootargs-abi.py
 
       - name: The evidence labels are paid for, not asserted
