@@ -176,6 +176,27 @@ class EarlyMarkerTests(unittest.TestCase):
         self.assertIn("args->Video.v_rowBytes", self.block)
         self.assertIn("args->Video.v_width", self.block)
 
+    def test_a_finer_mapping_from_the_loader_is_used_instead_of_refused(self):
+        """The handset's loader maps the framebuffer at 4 KiB; the marker must prove those pages and draw, not refuse."""
+        text = self.text
+        self.assertIn("(l2[l2_index] & 3) == 3", text, "an L2 table is recognised")
+        self.assertIn("band_first", text, "the band's first page is computed")
+        self.assertIn("band_last", text, "and its last page")
+        self.assertIn("(descriptor & 3) != 3", text, "every page in the band must be a page descriptor")
+        self.assertIn("(1ULL << 10)", text, "and must have AF set, or a store would fault")
+        self.assertIn("pages_ok ? 22 : 7", text, "22 when the pages are there, 7 when they are not")
+
+    def test_a_mapping_the_loader_already_had_is_reported_as_22(self):
+        text = self.text
+        self.assertIn("drawn_via_existing = 1", text)
+        self.assertIn("lumia_early_map_state = drawn_via_existing ? 22 : 0", text,
+                      "the report says whether the band went through the loader's mapping or one the marker made")
+
+    def test_a_block_that_is_not_ours_is_still_refused(self):
+        text = self.text
+        self.assertIn("(l2[l2_index] & ARM_TTE_BLOCK_L2_MASK) != block_pa", text,
+                      "an existing 2 MiB block that is not ours is refused, never split")
+
 
 if __name__ == "__main__":
     unittest.main()
