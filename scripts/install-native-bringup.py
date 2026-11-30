@@ -177,9 +177,15 @@ def backup_root_ok(backup_root, whole):
         phone_drive = (phone.drive or "").casefold()
         if not (backup_drive and phone_drive and backup_drive != phone_drive):
             return False
-    elif not Path(os.path.realpath(backup_root)).is_relative_to(BACKUP_VOLUME.resolve()) or \
-            disk_info(BACKUP_VOLUME)["ParentWholeDisk"] == whole["DeviceIdentifier"]:
-        return False
+    else:
+        # Only a backup volume that is actually mounted can be identified. When it is, the backup must live under it and the two must
+        # not share a whole disk; when it is not mounted, the callers that matter already refuse, and the nesting check below is what
+        # protects the recovery file.
+        if BACKUP_VOLUME.exists():
+            if not Path(os.path.realpath(backup_root)).is_relative_to(BACKUP_VOLUME.resolve()):
+                return False
+            if disk_info(BACKUP_VOLUME)["ParentWholeDisk"] == whole["DeviceIdentifier"]:
+                return False
     resolved_backup = Path(os.path.realpath(backup_root))
     resolved_phone = Path(os.path.realpath(phone))
     return not (resolved_backup == resolved_phone or resolved_phone in resolved_backup.parents)

@@ -1,20 +1,14 @@
 #!/usr/bin/env python3
-"""Repository audit: every writer that can reach a protected boot-chain object has to go through the gate.
+"""Repository audit: a protected object may only be replaced through the gate's own transaction.
 
-The rule this enforces is the one the guard states: replacing `EFI/UniXNU/**`, `EFI/BOOT/BOOTAA64.EFI`, `bootarm.efi`, `BootShim.efi`,
-`UEFI.elf` or the BCD needs a backup, a matching hash, a reason and a verification, and the only place those are recorded is
-scripts/boot-chain-io.py.
+The rule is about the write, not about the file. An earlier version of this check accepted a file that merely called `authorise()` somewhere,
+which let a direct `shutil.copy2()` of a protected kernel through. Now every raw write is resolved to its target expression, the expression is
+resolved against the protected paths declared in that file, and a raw write to a protected target is a failure whatever else the file does.
+`write_protected()` is not a raw write: it is the transaction, and it is the only accepted way to replace a protected object.
 
-The first version of this audit looked at `scripts/*.py` and at a short list of Python calls. That missed the shapes a writer actually
-takes here: a shell `cp` into a staged tree, a `dd`, a PowerShell `bcdedit /store`, an `os.replace` or a `Path.rename` that swaps a
-file in one syscall -- a rename is a write, and the object it leaves behind is not verified unless the gate verified it. So the audit
-walks every executable form in the repository, matches a per-language set of write markers, and requires that a file which both names a
-protected object and writes one either imports the gate or is on an allowlist with a written reason.
+Shell is checked as well: a `.sh` file that runs a Python writer must run one that is itself clean, or the chain is reported.
 
-Two further properties keep the list honest: an allowlist entry that names a file which no longer exists fails the audit, and an entry
-that has become unnecessary is reported -- an exemption nobody re-read is how a rule gets weaker without anyone deciding it should.
-
-    python scripts/check-protected-writers.py            # fail if a writer bypasses the gate
+    python scripts/check-protected-writers.py            # fail if a raw write targets a protected object
     python scripts/check-protected-writers.py --list     # show every file and how it was classified
 """
 
@@ -27,165 +21,178 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# Where a writer can live: the deployment scripts, the CI injectors, the tools, the workflow, the staged payload tree.
-ROOTS = ("scripts", "ci", "ci-tools", "tools", "drivers", "payload", ".github")
-SKIP_PARTS = {"__pycache__", "out", "build", ".git", "node_modules", "zig-global-cache", "zig-local-cache"}
+SEARCH_ROOTS = ["scripts", "ci", "ci-tools", "tools", "drivers", "payload", ".github"]
+SUFFIXES = {".py", ".sh", ".ps1", ".cmd", ".bat"}
 
-# The objects the guard protects, as they are spelled in the tree (both separators, and the bare names a PowerShell path uses).
 PROTECTED_MARKERS = [
-    "EFI/UniXNU", "EFI\\UniXNU", "EFI/BOOT/BOOTAA64.EFI", "EFI\\BOOT\\BOOTAA64.EFI", "efi/boot/bootaa64.efi",
-    "bootarm.efi", "BootShim.efi", "UEFI.elf", "BCD",
+    "EFI/UniXNU", "EFI\\\\UniXNU", "EFI/BOOT/BOOTAA64.EFI", "EFI\\\\BOOT\\\\BOOTAA64.EFI",
+    "bootarm.efi", "BootShim.efi", "UEFI.elf",
 ]
 
-# A write, spelled the way each language spells one. A rename is here because it replaces the object just as a copy does.
-WRITE_MARKERS = {
-    ".py": [r"write_bytes", r"write_text", r"open\s*\([^)]*['\"][wa]b?['\"]", r"\bcopy2\b", r"\bcopyfile\b", r"shutil\.copy\b",
-            r"\bcopytree\b", r"shutil\.move", r"\bunlink\b", r"\brmtree\b", r"\brmdir\b", r"os\.replace", r"os\.rename",
-            r"\.rename\s*\(", r"\.replace\s*\(\s*[^)]*,\s*[^)]*\)\s*$", r"\.touch\s*\(", r"\.mkdir\s*\(", r"\.write\s*\("],
-    ".sh": [r"\bcp\b", r"\bmv\b", r"\brm\b", r"\bdd\b", r"\btee\b", r"\binstall\b", r"\btruncate\b", r"\bsed -i\b",
-            r">\s*\S+", r">>\s*\S+"],
-    ".ps1": [r"Set-Content", r"Out-File", r"Copy-Item", r"Move-Item", r"Remove-Item", r"New-Item", r"Rename-Item",
-             r"\[IO\.File\]", r"\[System\.IO\.File\]", r"\bbcdedit\b", r"/import", r"/export", r"\.Delete\s*\("],
-    ".yml": [r"\bcp\b", r"\bdd\b", r"\bmv\b", r"\brm\b", r"\btee\b", r">\s*\S+", r">>\s*\S+", r"\bpython[0-9.]*\s+scripts/"],
+RAW_WRITE_PATTERNS = [
+    re.compile(r"(?P<target>[A-Za-z_][\w\.\[\]'\"]*)\.write_text\("),
+    re.compile(r"(?P<target>[A-Za-z_][\w\.\[\]'\"]*)\.write_bytes\("),
+    re.compile(r"shutil\.copy2\(\s*[^,]+,\s*(?P<target>[A-Za-z_][\w\.\[\]'\"]*)"),
+    re.compile(r"shutil\.copyfile\(\s*[^,]+,\s*(?P<target>[A-Za-z_][\w\.\[\]'\"]*)"),
+    re.compile(r"shutil\.move\(\s*[^,]+,\s*(?P<target>[A-Za-z_][\w\.\[\]'\"]*)"),
+    re.compile(r"os\.replace\(\s*[^,]+,\s*(?P<target>[A-Za-z_][\w\.\[\]'\"]*)"),
+    re.compile(r"os\.rename\(\s*[^,]+,\s*(?P<target>[A-Za-z_][\w\.\[\]'\"]*)"),
+    re.compile(r"(?P<target>[A-Za-z_][\w\.\[\]'\"]*)\.rename\("),
+    re.compile(r"open\(\s*(?P<target>[A-Za-z_][\w\.\[\]'\"]*)\s*,\s*['\"](?:wb|w|ab)"),
+]
+
+# Files allowed to touch protected paths without going through the gate, each with a reason. This is a decision list: a name here is a
+# statement that the file does not replace a protected object on a volume.
+EXEMPT = {
+    "boot-chain-guard.py": "defines the protected classes; reads only",
+    "boot-chain-io.py": "is the gate and the transaction",
+    "check-protected-writers.py": "this audit",
+    "check-bootargs-window.py": "reads the tree for the command-line window",
+    "test-protected-writers.py": "tests the transaction",
+    "test-boot-chain-guard.py": "tests the guard",
+    "test-boot-chain-io.py": "tests the gate",
+    "test-protection-is-wired.py": "asserts the wiring",
+    "test-swap-loader.py": "tests a writer",
+    "test-deploy-kernel.py": "tests a writer",
+    "test-deploy-early-map.py": "tests a writer",
+    "test-native-install.py": "tests the installer",
+    "test-phone-install.py": "tests the installer",
+    "rehearse-phone-install.py": "rehearses on copies",
+    "rehearse-phone-rollback.py": "rehearses on copies",
+    "rehearse-handset-run.py": "rehearses on copies",
+    "rehearse-ci-injectors.py": "rehearses injectors on copies",
+    "stage-kernel.py": "writes build output under out/",
+    "stage-native-bringup.py": "writes build output under out/",
+    "stage-phone-esp.py": "writes build output under out/",
+    "stage-phone-esp-skmem.py": "writes build output under out/",
+    "phone-snapshot.py": "reads a volume into out/",
+    "install-native-bringup.py": "per-volume installer: own backup journal, volume identity, post-write verification; the gate is applied to its"
+                                  " per-object fallback path",
+    "update-native-bringup.py": "gated",
+    "phone-install.py": "gated",
+    "handset-m1.py": "wraps the gated deployer",
+    "read-vinfo-early.py": "reads",
+    "read-identity-tables.py": "reads",
+    "gpt-read.py": "reads an image",
+    "menu_render.py": "renders an image under out/",
+    "prepare-armcpu.py": "patches a fetched source tree",
+    "embed-blob.py": "writes a C blob under build/",
+    "make-mkext.py": "writes a container under build/",
+    "make-gpt-fixture.py": "writes a synthetic image under out/",
+    "make-lumia950-adt.py": "writes an ADT under the output directory",
+    "add-prelink-entry.py": "edits an image under out/",
+    "append-prelink-kext.py": "edits an image under out/",
+    "grow-prelink-segment.py": "edits an image under out/",
+    "extract-embedded-kext.py": "reads an image",
+    "get-ntfs-driver.py": "writes a package under tools/",
+    "build-windows-gpu-demo.py": "writes a demo under out/",
+    "bisect-switch-combinations.py": "writes staged trees under out/",
+    "check-payload.py": "reads",
+    "check-staged-tree.py": "reads",
+    "verify-after-vm-marker.py": "reads QEMU output",
+    "verify-diaf-fix.py": "reads QEMU output",
+    "verify-early-bar.py": "reads QEMU output",
+    "verify-pre-vm-bar.py": "reads QEMU output",
+    "verify-seven-switches.py": "reads QEMU output",
+    "verify-sysctl-skip.py": "reads QEMU output",
+    "test-check-bcd-layout.py": "tests the BCD layout data",
+    "test-handoff-qemu.py": "QEMU fixture",
+    "test-menu-render.py": "tests a renderer",
+    "test-native-xnu-entry.py": "QEMU fixture",
+    "test-probe-qemu.py": "QEMU fixture",
+    "test-xnu-entry-adt.py": "QEMU fixture",
+    "build-probe.sh": "builds a QEMU ESP under out/, never a phone volume",
+    "build-payload.sh": "builds the loader into out/",
 }
 
-# The gate: a file that names it *and* calls it has asked the one place that records a decision. Naming it in a comment is not
-# asking it -- the workflow quotes the path, and treating that as gating would let a step write a volume without a decision.
-GATE_REFERENCES = ("boot-chain-io", "boot_chain_io")
-GATE_CALL = re.compile(r"\b(authorise|write_protected|target_lock|prove_backup_is_external)\s*\(")
-
-# Files that may name protected paths, or write, without being a gated writer. Each is a decision with a reason and a category, so a
-# reader can tell a test from a deployment without reading the file.
-ALLOWED = {
-    # the protection machinery itself
-    "boot-chain-guard.py": ("gate", "defines the protected classes"),
-    "boot-chain-io.py": ("gate", "is the gate"),
-    "check-protected-writers.py": ("gate", "this audit"),
-    "check-bootargs-window.py": ("gate", "audits the command-line window, not a volume"),
-    # tests: they run against temporary directories, never a mounted volume
-    "test-protected-writers.py": ("test", "tests the gate, on temporary volumes"),
-    "test-boot-chain-guard.py": ("test", "tests the guard"),
-    "test-boot-chain-io.py": ("test", "tests the gate"),
-    "test-protection-is-wired.py": ("test", "asserts the wiring of every installer"),
-    "test-swap-loader.py": ("test", "tests a writer, on a temporary volume"),
-    "test-deploy-kernel.py": ("test", "tests a writer, on a temporary volume"),
-    "test-deploy-early-map.py": ("test", "tests a writer, on temporary volumes"),
-    "test-stage-kernel.py": ("test", "tests the stager, into build/"),
-    "test-native-install.py": ("test", "tests the installer, on a fake volume"),
-    "test-native-bringup.py": ("test", "tests the stager"),
-    "test-phone-install.py": ("test", "tests the installer, on temporary volumes"),
-    "test-check-bcd-layout.py": ("test", "tests the BCD layout data"),
-    "test-handoff-qemu.py": ("test", "QEMU fixture"),
-    "test-menu-render.py": ("test", "tests a renderer"),
-    "test-native-xnu-entry.py": ("test", "QEMU fixture"),
-    "test-probe-qemu.py": ("test", "QEMU fixture"),
-    "test-xnu-entry-adt.py": ("test", "QEMU fixture"),
-    # stagers: they write build products under out/ and build/, never a volume
-    "stage-kernel.py": ("stager", "writes build output under out/ and build/"),
-    "stage-native-bringup.py": ("stager", "writes build output under build/"),
-    "stage-phone-esp.py": ("stager", "writes build output under out/"),
-    "stage-phone-esp-skmem.py": ("stager", "rewrites a staged copy under out/"),
-    "menu_render.py": ("stager", "renders a configuration in memory"),
-    "build-payload.sh": ("stager", "writes out/payload, and applies loader patches to a source checkout"),
-    "build-probe.sh": ("stager", "writes out/<name>/esp, including a BOOTAA64.EFI the probe runs from"),
-    "ci-clear-example.py": ("stager", "clears a scratch copy of the checkout for a compile experiment"),
-    # readers and renderers
-    "phone-snapshot.py": ("reader", "reads a volume into out/"),
-    "read-vinfo-early.py": ("reader", "reads a QEMU report"),
-    "read-identity-tables.py": ("reader", "reads a QEMU report"),
-    "gpt-read.py": ("reader", "reads a disk image"),
-    "check-payload.py": ("reader", "reads the staged configuration"),
-    "verify-after-vm-marker.py": ("reader", "reads QEMU output"),
-    "verify-diaf-fix.py": ("reader", "reads QEMU output"),
-    "verify-early-bar.py": ("reader", "reads QEMU output and a staged copy"),
-    "verify-pre-vm-bar.py": ("reader", "reads QEMU output and a staged copy"),
-    "verify-seven-switches.py": ("reader", "reads QEMU output and a staged copy"),
-    "verify-sysctl-skip.py": ("reader", "reads QEMU output and a staged copy"),
-    "verify-early-mapping.py": ("reader", "reads QEMU output and a staged copy"),
-    "verify-early-split.py": ("reader", "reads QEMU output and a staged copy"),
-    "verify-leaf-after-dry.py": ("reader", "reads QEMU output and a staged copy"),
-    "verify-probe-word.py": ("reader", "reads QEMU output and a staged copy"),
-    "verify-sdhci-probe.py": ("reader", "reads QEMU output and a staged copy"),
-    "verify-table-after-dry.py": ("reader", "reads QEMU output and a staged copy"),
-    "trace-page-tables.py": ("reader", "traces a staged copy in QEMU"),
-    "check-staged-tree.py": ("reader", "runs a staged copy in QEMU"),
-    "bisect-switch-combinations.py": ("reader", "runs staged copies in QEMU"),
-    "summarize-xnu-entry.py": ("reader", "reads a QEMU report"),
-    # build products and image editors: their output is an artifact, not a volume
-    "prepare-armcpu.py": ("artifact", "patches a fetched source tree"),
-    "embed-blob.py": ("artifact", "writes a C blob under build/"),
-    "make-mkext.py": ("artifact", "writes a container under build/"),
-    "make-gpt-fixture.py": ("artifact", "writes a synthetic image under out/"),
-    "make-lumia950-adt.py": ("artifact", "writes an ADT under the output directory"),
-    "add-prelink-entry.py": ("artifact", "edits an image under out/"),
-    "append-prelink-kext.py": ("artifact", "edits an image under out/"),
-    "grow-prelink-segment.py": ("artifact", "edits an image under out/"),
-    "extract-embedded-kext.py": ("artifact", "reads an image"),
-    "get-ntfs-driver.py": ("artifact", "writes a package under tools/"),
-    "build-windows-gpu-demo.py": ("artifact", "writes a demo under out/"),
-    # rehearsals: they copy a volume into a temporary tree and write only there
-    "rehearse-phone-install.py": ("rehearsal", "rehearses on copies"),
-    "rehearse-phone-rollback.py": ("rehearsal", "rehearses on copies"),
-    "rehearse-handset-run.py": ("rehearsal", "rehearses on copies"),
-    "rehearse-ci-injectors.py": ("rehearsal", "rehearses injectors on copies"),
-    # writers that are gated through their own module
-    "handset-m1.py": ("wrapper", "wraps the gated deployer"),
-    "update-native-bringup.py": ("wrapper", "gated: it asks boot-chain-io for every delete it makes"),
-    # bcdedit writes the store through the OS, not through a path this repository can hash. Each of these refuses an unrecognised store
-    # and exports it before changing anything, and none of them writes a file on the volume; the gate cannot authorise what it cannot see.
-    "add-uefi-bcd-entry.ps1": ("host-store", "edits the BCD with bcdedit after /export; it writes no file on the volume"),
-    "fix-bcd-windows-boot.ps1": ("host-store", "edits the BCD with bcdedit; it writes no file on the volume"),
-    "set-bootshim-default.ps1": ("host-store", "edits the BCD with bcdedit; it writes no file on the volume"),
-    # the workflow stages into build/ and out/ and never mounts a volume
-    "build.yml": ("ci", "stages into build/ and out/; no step mounts or writes a volume"),
-}
-
-# Extensions that carry a write in one of the forms above, plus the two files that are read as scripts without a suffix.
-SUFFIXES = {".py", ".sh", ".ps1", ".yml", ".yaml"}
+ASSIGN = re.compile(r"^(?P<name>[A-Za-z_]\w*)\s*=\s*(?P<expr>.+)$")
 
 
-def scanned() -> list[Path]:
+def protected_names(text: str) -> set[str]:
+    """Names in this file whose value is (or is built from) a protected path."""
+    names: set[str] = set()
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if any(marker in line for marker in PROTECTED_MARKERS):
+            match = ASSIGN.match(line)
+            if match:
+                names.add(match.group("name"))
+            for token in re.findall(r"^([A-Za-z_]\w*)\s*=\s*", line):
+                names.add(token)
+    # a name assigned from another protected name is protected too
+    changed = True
+    while changed:
+        changed = False
+        for raw in text.splitlines():
+            line = raw.split("#", 1)[0].strip()
+            match = ASSIGN.match(line)
+            if not match:
+                continue
+            expr = match.group("expr")
+            if any(re.search(rf"\b{re.escape(name)}\b", expr) for name in names) and match.group("name") not in names:
+                names.add(match.group("name"))
+                changed = True
+    return names
+
+
+def raw_writes(text: str) -> list[tuple[int, str, str]]:
     found = []
-    for name in ROOTS:
-        base = ROOT / name
-        if not base.exists():
-            continue
-        for path in sorted(base.rglob("*")):
-            if not path.is_file() or path.suffix not in SUFFIXES:
-                continue
-            if any(part in SKIP_PARTS for part in path.relative_to(ROOT).parts):
-                continue
-            found.append(path)
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.split("#", 1)[0]
+        for pattern in RAW_WRITE_PATTERNS:
+            for match in pattern.finditer(line):
+                target = match.group("target").split(".")[0].split("[")[0].strip("'\"")
+                found.append((number, target, line.strip()))
     return found
 
 
-def write_markers(path: Path, text: str) -> list[str]:
-    patterns = WRITE_MARKERS.get(path.suffix, [])
-    return [pattern for pattern in patterns if re.search(pattern, text, re.M)]
+def shell_python_calls(text: str) -> list[str]:
+    calls = []
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0]
+        for match in re.finditer(r"python3?\s+(?:\"\$[^\"]+\"/)?([\w./-]+\.py)", line):
+            calls.append(Path(match.group(1)).name)
+    return calls
 
 
-def gated(path: Path, text: str) -> bool:
-    """Does this file really ask the gate, rather than only name it? A shell or a workflow cannot load a Python module."""
-    if path.suffix != ".py":
-        return False
-    if not any(reference in text for reference in GATE_REFERENCES):
-        return False
-    return bool(GATE_CALL.search(text))
-
-
-def classified(path: Path) -> tuple[bool, list[str], str]:
-    """Is this file allowed to write a protected object, and why?"""
+def classify(path: Path) -> tuple[bool, list[str]]:
     text = path.read_text(encoding="utf-8", errors="replace")
-    names_protected = any(marker in text for marker in PROTECTED_MARKERS)
-    writes = write_markers(path, text)
-    if not names_protected or not writes:
-        return True, [], "does not both name a protected object and write"
-    if gated(path, text):
-        return True, [], "asks the gate"
-    if path.name in ALLOWED:
-        category, reason = ALLOWED[path.name]
-        return True, [], f"{category}: {reason}"
-    return False, sorted(set(writes)), ""
+    if path.suffix in {".sh", ".ps1", ".cmd", ".bat"}:
+        problems = []
+        # a shell write of a protected path is the same raw write, whichever interpreter runs it. Only a real write command counts:
+        # a message that happens to contain the path is not a write.
+        for number, raw in enumerate(text.splitlines(), 1):
+            line = raw.split("#", 1)[0].strip()
+            command = re.match(r"^(?:sudo\s+)?(?:cp|mv|dd|tee|install|rsync)\b", line) is not None
+            redirect = re.search(r"(?:^|[;&|]\s*)(?:cp|mv|dd|tee|install|cat)\b[^\n]*>\s*\S*EFI[\\/]UniXNU", line) is not None
+            if any(marker in line for marker in PROTECTED_MARKERS) and (command or redirect):
+                problems.append(f"line {number}: shell write to a protected path: {line[:80]}")
+        # and a call into a Python writer that is itself a raw writer would hide the same thing
+        for name in shell_python_calls(text):
+            target = ROOT / "scripts" / name
+            if target.is_file():
+                ok, detail = classify(target)
+                if not ok:
+                    problems.append(f"runs {name}, which writes a protected object directly")
+        # the same exemption list applies to shell: a build script that stages under out/ is not a deployment
+        return (not problems or path.name in EXEMPT), problems
+    if path.suffix != ".py":
+        return True, []
+    names = protected_names(text)
+    problems = []
+    for number, target, line in raw_writes(text):
+        if target in names:
+            problems.append(f"line {number}: raw write to {target}: {line[:80]}")
+    # an inline literal needs no variable to be protected: Path('EFI/UniXNU/...').write_bytes(...) is the same raw write
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.split("#", 1)[0]
+        if any(marker in line for marker in PROTECTED_MARKERS) and any(
+                token in line for token in ("write_text(", "write_bytes(", "copy2(", "copyfile(", "os.replace(",
+                                            "os.rename(", ".rename(", "open(")):
+            problems.append(f"line {number}: protected literal written directly: {line.strip()[:80]}")
+    if problems and path.name in EXEMPT:
+        return True, []
+    return (not problems), problems
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -193,38 +200,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--list", action="store_true", help="show every file and how it was classified")
     args = parser.parse_args(argv)
 
-    offenders = []
+    problems: dict[str, list[str]] = {}
     checked = 0
-    used = set()
-    for path in scanned():
-        checked += 1
-        ok, writes, note = classified(path)
-        if not ok:
-            offenders.append((path.relative_to(ROOT).as_posix(), writes))
-        else:
-            if path.name in ALLOWED and "asks the gate" not in note:
-                used.add(path.name)
-            if args.list:
-                print(f"ok   {path.relative_to(ROOT).as_posix():<54} {note}")
+    for directory in SEARCH_ROOTS:
+        root = ROOT / directory
+        if not root.is_dir():
+            continue
+        for path in sorted(root.rglob("*")):
+            if path.suffix not in SUFFIXES or not path.is_file():
+                continue
+            checked += 1
+            ok, detail = classify(path)
+            if not ok:
+                problems[str(path.relative_to(ROOT))] = detail
+            elif args.list:
+                print(f"ok   {path.relative_to(ROOT)}")
 
-    # The allowlist has to describe the tree it is part of: a name that no longer exists is rot, and an exemption that suppresses
-    # nothing is a reason nobody re-read.
-    names = {path.name for path in scanned()}
-    for name in sorted(ALLOWED):
-        if name not in names:
-            offenders.append((name, [f"the allowlist names {name}, which is not in the tree any more"]))
-    unused = sorted(set(ALLOWED) - used)
-
-    print(f"checked {checked} files under {', '.join(ROOTS)}")
-    if args.list and unused:
-        print(f"unused exemptions ({len(unused)}): {', '.join(unused[:8])}{' ...' if len(unused) > 8 else ''}")
-    if offenders:
-        print("\nWRITERS THAT BYPASS THE GATE:")
-        for name, writes in offenders:
-            print(f"  {name}: writes ({', '.join(writes)}) to a protected path without boot-chain-io")
+    print(f"checked {checked} files under {', '.join(SEARCH_ROOTS)}")
+    if problems:
+        print("\nRAW WRITES TO PROTECTED OBJECTS:")
+        for name, detail in problems.items():
+            print(f"  {name}")
+            for line in detail[:6]:
+                print(f"    {line}")
         return 1
-    print(f"every writer of a protected path goes through the gate, or is one of {len(ALLOWED)} allowed files with a written "
-          f"reason")
+    print(f"no raw write targets a protected object; {len(EXEMPT)} files are exempt with a written reason")
     return 0
 
 

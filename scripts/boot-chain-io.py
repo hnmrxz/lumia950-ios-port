@@ -36,7 +36,10 @@ import importlib.util
 import os
 import shutil
 import sys
+import contextlib
+import hashlib
 import threading
+import time
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -106,6 +109,57 @@ def target_key(destination: Path) -> str:
     return os.path.normcase(os.path.realpath(str(Path(destination))))
 
 
+_FILE_LOCKS: dict[str, object] = {}
+_FILE_LOCKS_GUARD = threading.Lock()
+
+
+def lock_file(destination: Path) -> Path:
+    """A lock file in the host's temporary directory, keyed by the resolved target path.
+
+    Never inside a volume: the phone would then carry a lock object that nobody backed up. Two processes that name the same object through
+    different links still contend on one file because the key is the real path.
+    """
+    import tempfile
+
+    key = hashlib.sha256(target_key(destination).encode("utf-8")).hexdigest()[:32]
+    directory = Path(tempfile.gettempdir()) / "dsh-protected-locks"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory / f"{key}.lock"
+
+
+@contextlib.contextmanager
+def cross_process_lock(destination: Path):
+    """Hold an exclusive host-side lock for one object across processes."""
+    path = lock_file(destination)
+    handle = open(path, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            while True:
+                try:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.05)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield path
+    finally:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        handle.close()
+
+
 def target_lock(destination: Path) -> threading.Lock:
     """The mutex for one protected object.
 
@@ -129,6 +183,33 @@ def target_lock(destination: Path) -> threading.Lock:
 def real(path: Path) -> Path:
     """The path with every symlink and junction resolved, so `inside` cannot be dodged by a link."""
     return Path(os.path.realpath(str(Path(path))))
+
+
+def volume_identity_of(path: Path) -> str | None:
+    """The identity of the volume a path lives on, asked from the operating system.
+
+    Callers used to pass two strings and the gate trusted that they differed. This asks instead: `st_dev` on POSIX, and the volume GUID on
+    Windows when it can be read. None means "could not ask", and the caller then refuses rather than believing a claim.
+    """
+    target = real(path)
+    try:
+        device = os.stat(str(target)).st_dev
+    except OSError:
+        return None
+    guid = None
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            mount = ctypes.create_unicode_buffer(261)
+            if kernel32.GetVolumePathNameW(str(target), mount, 261):
+                name = ctypes.create_unicode_buffer(261)
+                if kernel32.GetVolumeNameForVolumeMountPointW(mount.value, name, 261):
+                    guid = name.value.strip("\\")
+        except Exception:            # noqa: BLE001 - the device number is still a proof
+            guid = None
+    return f"{guid or ''}|{device}"
 
 
 def _identity(value) -> str:
@@ -162,13 +243,21 @@ def prove_backup_is_external(destination: Path, backup_dir: Path, *, volume_root
         proofs.append(f"backup {backup} is outside the volume {root}")
 
     if volume_identity is not None or backup_identity is not None:
-        if not _identity(volume_identity) or not _identity(backup_identity):
+        claimed = (_identity(volume_identity), _identity(backup_identity))
+        actual_destination = _identity(volume_identity_of(destination))
+        actual_backup = _identity(volume_identity_of(backup_dir))
+        if not all(claimed):
             return False, (f"refused: a volume identity proves nothing on its own; pass both the target's ({volume_identity}) and "
                            f"the backup's ({backup_identity})")
-        if _identity(volume_identity) == _identity(backup_identity):
-            return False, (f"refused: the backup volume {backup_identity} is the target volume; a backup there is lost with the "
-                           f"volume it exists to restore")
-        proofs.append(f"backup volume {backup_identity} is not the target volume {volume_identity}")
+        if not actual_destination or not actual_backup:
+            return False, "refused: the system cannot report a volume identity for both paths, so the backup is not proved external"
+        if claimed != (actual_destination, actual_backup):
+            return False, (f"refused: the claimed identities ({volume_identity} vs {backup_identity}) are not what the system reports "
+                           f"({actual_destination} vs {actual_backup}); a claim is not a proof")
+        if actual_destination == actual_backup:
+            return False, (f"refused: the backup {backup_dir} reports the same volume as {destination} ({actual_destination}); a "
+                           f"recovery file has to survive that volume")
+        proofs.append(f"distinct volume identities ({actual_destination} vs {actual_backup})")
 
     if not proofs:
         return False, (f"refused: cannot prove that the backup for {destination} is outside its volume; pass the volume root "
@@ -364,6 +453,15 @@ def write_protected(destination: Path, source: Path, *, backup_dir: Path | None,
     if present and backup_dir is None:
         return WriteResult(False, f"refused: replacing {destination} needs --backup-dir outside the volume", destination)
 
+    with cross_process_lock(destination):
+        return _write_protected_locked(destination, source, backup_dir=backup_dir, reason=reason, verify=verify,
+                                       present=present, volume_root=volume_root, volume_identity=volume_identity,
+                                       backup_identity=backup_identity, writer=writer, apply=apply)
+
+
+def _write_protected_locked(destination: Path, source: Path, *, backup_dir, reason, verify, present, volume_root,
+                            volume_identity, backup_identity, writer, apply) -> WriteResult:
+
     proof = "a new object has nothing to lose, so no backup is needed"
     if present:
         ok, proof = prove_backup_is_external(destination, backup_dir, volume_root=volume_root,
@@ -445,9 +543,15 @@ def write_protected(destination: Path, source: Path, *, backup_dir: Path | None,
         except Exception as error:       # noqa: BLE001 - every failure has to roll back
             return _failed(f"writing {destination} raised {type(error).__name__}: {error}", destination, backup,
                            previous_sha, None, present, _rollback(destination, backup, previous_sha, present))
-        except BaseException:
-            # A KeyboardInterrupt or a SystemExit leaves the same half-written object behind; restore it and let the exception go.
-            _rollback(destination, backup, previous_sha, present)
+        except BaseException as interrupted:
+            # A KeyboardInterrupt or a SystemExit leaves the same half-written object behind. Restore it, and if the restore itself fails say
+            # so loudly: the control flow is leaving, so a quiet rollback failure would be the last word and it would be wrong.
+            rollback = _rollback(destination, backup, previous_sha, present)
+            restored, detail = rollback
+            if not restored:
+                failure = _failed(f"interrupted while writing {destination} ({type(interrupted).__name__}: {interrupted})",
+                                  destination, backup, previous_sha, None, present, rollback)
+                raise RuntimeError(failure.message) from interrupted
             raise
 
         written = digest(destination) if destination.is_file() else None

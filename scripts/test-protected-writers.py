@@ -302,10 +302,21 @@ class ProtectedWriterTests(unittest.TestCase):
         self.assertIn("cannot prove", result.message)
         self.assertEqual(self.kernel.read_bytes(), b"the kernel that is there")
 
-    def test_two_volume_identities_are_an_acceptable_proof(self):
-        result = self.write(volume_root=None, volume_identity="volume-A", backup_identity="volume-B")
-        self.assertTrue(result.allowed, result.message)
-        self.assertIn("backup volume volume-B", result.proof)
+    def test_volume_identities_must_be_what_the_system_reports(self):
+        """P0-4: two caller strings are not a proof. The identity mode has to match what the OS says for both paths."""
+        self.backups.mkdir(parents=True, exist_ok=True)
+        destination_identity = self.gate.volume_identity_of(self.kernel)
+        backup_identity = self.gate.volume_identity_of(self.backups)
+        self.assertIsNotNone(destination_identity)
+        self.assertIsNotNone(backup_identity)
+        if destination_identity == backup_identity:
+            # one filesystem holds both temp paths: the identity mode must refuse, because it is the same volume
+            same = self.write(volume_root=None, volume_identity=destination_identity, backup_identity=backup_identity)
+            self.assertFalse(same.allowed)
+            self.assertIn("same volume", same.message)
+        forged = self.write(volume_root=None, volume_identity="volume-A", backup_identity="volume-B")
+        self.assertFalse(forged.allowed, "a claimed pair of strings is not evidence")
+        self.assertIn("not what the system reports", forged.message)
 
     def test_the_volume_is_proved_again_before_the_write(self):
         """A mount can move between the first proof and the write, so the proof is repeated while the lock is held."""
@@ -325,10 +336,7 @@ class ProtectedWriterTests(unittest.TestCase):
         self.assertEqual(self.kernel.read_bytes(), b"the kernel that is there")
         self.assertEqual(len(calls), 2, "the proof has to be made twice: once to plan, once to write")
 
-    def test_equal_or_half_identities_are_refused(self):
-        same = self.write(volume_root=None, volume_identity="volume-A", backup_identity="VOLUME-A")
-        self.assertFalse(same.allowed)
-        self.assertIn("is the target volume", same.message)
+    def test_half_identities_are_refused(self):
         half = self.write(volume_root=None, volume_identity="volume-A")
         self.assertFalse(half.allowed)
         self.assertIn("pass both", half.message)
@@ -486,13 +494,146 @@ class ProtectedWriterTests(unittest.TestCase):
         self.assertEqual(audit.main([]), 0)
 
 
-    def test_naming_the_gate_is_not_asking_it(self):
-        """A comment that quotes the gate's path must not make a workflow or a shell script look gated."""
-        audit = load("check_protected_writers_naming", "check-protected-writers.py")
-        self.assertFalse(audit.gated(Path("build.yml"), "# see scripts/boot-chain-io.py for the rule\n"))
-        self.assertFalse(audit.gated(Path("copy.sh"), "python3 scripts/boot-chain-io.py $1\n"))
-        self.assertTrue(audit.gated(Path("writer.py"),
-                                    'GATE = _gate()  # scripts/boot-chain-io.py\nGATE.authorise(p, replace=True)\n'))
+    def _run_audit_with(self, name: str, body: str) -> int:
+        """Drop one synthetic file into scripts/ and audit the tree; the file is always removed."""
+        audit = load("check_protected_writers", "check-protected-writers.py")
+        synthetic = ROOT / "scripts" / name
+        synthetic.write_text(body, encoding="utf-8")
+        try:
+            return audit.main([])
+        finally:
+            synthetic.unlink()
+
+    def test_authorise_alone_does_not_make_a_direct_write_acceptable(self):
+        """P0-2: a file that calls authorise() and then copies a protected object itself must fail."""
+        code = self._run_audit_with(
+            "zz-synthetic-authorise-then-copy.py",
+            "import shutil\n"
+            "from pathlib import Path\n"
+            "KERNEL = 'EFI/UniXNU/Payloads/kernel.macho'\n"
+            "def go(volume, source):\n"
+            "    target = volume / KERNEL\n"
+            "    gate().authorise(target, replace=True, backup='x', reason='r', verify='v')\n"
+            "    shutil.copy2(source, target)\n")
+        self.assertEqual(code, 1, "authorise() is not the transaction")
+
+    def test_one_gated_object_does_not_cover_another(self):
+        """P0-2: write_protected for one object, a raw write_text for another protected object, must fail."""
+        code = self._run_audit_with(
+            "zz-synthetic-half-gated.py",
+            "from pathlib import Path\n"
+            "CONFIG = 'EFI/UniXNU/unixnu.toml'\n"
+            "KERNEL = 'EFI/UniXNU/Payloads/kernel.macho'\n"
+            "def go(volume, source, text):\n"
+            "    kernel = volume / KERNEL\n"
+            "    config = volume / CONFIG\n"
+            "    gate().write_protected(kernel, source, backup_dir=None, reason='r', verify='v')\n"
+            "    config.write_text(text, encoding='utf-8')\n")
+        self.assertEqual(code, 1, "each protected object needs its own transaction")
+
+    def test_a_path_built_through_a_variable_is_still_caught(self):
+        """P0-2: building the target through variables must not hide it from the audit."""
+        code = self._run_audit_with(
+            "zz-synthetic-indirect-path.py",
+            "from pathlib import Path\n"
+            "payload = 'EFI/UniXNU/Payloads'\n"
+            "name = 'kernel.macho'\n"
+            "def go(volume, source):\n"
+            "    folder = volume / payload\n"
+            "    target = folder / name\n"
+            "    import shutil\n"
+            "    shutil.copy2(source, target)\n")
+        self.assertEqual(code, 1, "a variable-built protected path is still a protected write")
+
+    def test_a_shell_script_running_an_ungated_writer_is_caught(self):
+        """P0-2: a shell script must not smuggle the write in by calling an ungated Python writer."""
+        ungated = ROOT / "scripts" / "zz-synthetic-ungated-deployer.py"
+        ungated.write_text(
+            "from pathlib import Path\n"
+            "KERNEL = 'EFI/UniXNU/Payloads/kernel.macho'\n"
+            "def go(volume, source):\n"
+            "    target = volume / KERNEL\n"
+            "    target.write_bytes(Path(source).read_bytes())\n",
+            encoding="utf-8")
+        try:
+            code = self._run_audit_with(
+                "zz-synthetic-shell-writer.sh",
+                "#!/bin/sh\npython3 scripts/zz-synthetic-ungated-deployer.py\n")
+            self.assertEqual(code, 1, "the shell call chain has to be checked too")
+        finally:
+            ungated.unlink()
+
+    def test_an_interrupt_whose_restore_fails_is_reported_not_swallowed(self):
+        """P0-3: a BaseException leaves through the same rollback path, and a failed restore must not disappear with it."""
+        original = self.gate._rollback
+        calls = []
+
+        def failing_rollback(*args, **kwargs):
+            calls.append(1)
+            return False, "the volume refused the restore"
+
+        def interrupting_writer(source, destination):
+            raise KeyboardInterrupt("operator stopped the run")
+
+        self.gate._rollback = failing_rollback
+        try:
+            with self.assertRaises(RuntimeError) as caught:
+                self.write(writer=interrupting_writer)
+        finally:
+            self.gate._rollback = original
+        self.assertTrue(calls, "the rollback must be attempted")
+        message = str(caught.exception)
+        self.assertIn("RESTORE FAILED", message)
+        self.assertIn("the volume refused the restore", message)
+        self.assertIsInstance(caught.exception.__cause__, KeyboardInterrupt, "the original exception is kept")
+
+    def test_an_interrupt_whose_restore_succeeds_propagates(self):
+        def interrupting_writer(source, destination):
+            raise KeyboardInterrupt("operator stopped the run")
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.write(writer=interrupting_writer)
+        self.assertEqual(self.kernel.read_bytes(), b"the kernel that is there", "the previous object came back")
+
+    def test_two_processes_writing_one_target_do_not_interleave(self):
+        """P0-3: the lock is cross-process, so two runs cannot write half of one object each."""
+        import subprocess
+        import sys
+        import textwrap
+
+        helper = Path(self.temporary.name) / "race_writer.py"
+        helper.write_text(textwrap.dedent(f"""
+            import importlib.util, sys, time
+            from pathlib import Path
+            spec = importlib.util.spec_from_file_location("boot_chain_io", r"{ROOT / 'scripts' / 'boot-chain-io.py'}")
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module
+            spec.loader.exec_module(module)
+            target = Path(sys.argv[1])
+            letter = sys.argv[2]
+            with module.cross_process_lock(target):
+                with open(target, "wb") as handle:
+                    for _ in range(40):
+                        handle.write(letter.encode())
+                        handle.flush()
+                        time.sleep(0.01)
+            """), encoding="utf-8")
+        target = Path(self.temporary.name) / "raced.bin"
+        first = subprocess.Popen([sys.executable, str(helper), str(target), "A"])
+        second = subprocess.Popen([sys.executable, str(helper), str(target), "B"])
+        self.assertEqual(first.wait(timeout=60), 0)
+        self.assertEqual(second.wait(timeout=60), 0)
+        data = target.read_bytes()
+        self.assertEqual(len(data), 40, "one writer's whole payload survives")
+        self.assertIn(data, (b"A" * 40, b"B" * 40), "the file is one writer's work, not an interleaving")
+
+    def test_the_lock_file_is_never_on_a_volume(self):
+        path = self.gate.lock_file(self.kernel)
+        volume = self.kernel.parents[3]          # <temp>/MainOS
+        self.assertNotIn(str(volume), str(path.parent), "a lock inside the volume would be an unprotected object")
+        with self.gate.cross_process_lock(self.kernel) as held:
+            self.assertEqual(held, path)
+            self.assertTrue(path.is_file(), "the lock exists while it is held")
 
 
 if __name__ == "__main__":

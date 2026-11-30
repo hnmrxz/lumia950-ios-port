@@ -81,15 +81,17 @@ def add_token(text: str, token: str) -> str:
     raise ValueError("no args line in the configuration")
 
 
-def keep(original: Path, backup: Path) -> tuple[bool, str]:
-    """Copy the object off the phone and prove the copy is the object."""
-    backup.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(original, backup)
+def verify_backup(original: Path, backup: Path) -> tuple[bool, str]:
+    """Read-only: confirm a backup this run already took still hashes to the object it was taken from.
+
+    There is no copy here on purpose. Backups are made by write_protected(), which also proves the copy before it writes anything; a second
+    copy path in this script would be a second, weaker way to touch a protected object.
+    """
     if not backup.is_file():
-        return False, f"the backup {backup} was not created"
+        return False, f"the backup {backup} is missing"
     if digest(backup) != digest(original):
         return False, f"the backup {backup} does not hash to {original}"
-    return True, f"kept {original} at {backup} sha256 {digest(backup)}"
+    return True, f"backup {backup} matches {original} sha256 {digest(backup)}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -151,63 +153,59 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     args.backup_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1-3: kernel. The backup must be the object being replaced, and the gate is told to check exactly that.
-    kernel_backup = args.backup_dir / "kernel.macho.before-m1"
-    if target.is_file():
-        ok, message = keep(target, kernel_backup)
-        print(("ok   " if ok else "FAIL ") + message)
-        if not ok:
-            return 1
-    else:
-        kernel_backup = None
-        print("note  : the phone carries no kernel at that path, so there is nothing to keep")
+    gate_module = gate()
+    reason_kernel = "deploy the early-map kernel for the M1 pre-VM observation"
+    reason_adt = "keep the adt beside the kernel it belongs to"
+    reason_config = "add the early-map boot argument for the M1 run"
+    verify_kernel = "the boot shows the marker's bar, or the state code through the console after the VM work"
+    verify_config = "the loader log and the panel show the marker, and removing the token restores the previous boot"
 
-    decision = gate().authorise(target, replace=True, backup=kernel_backup, backup_matches=target if kernel_backup else None,
-                                reason="deploy the early-map kernel for the M1 pre-VM observation",
-                                verify="the boot shows the marker's bar, or the state code through the console after the VM work")
-    if not decision.allowed:
-        print(decision.message, file=sys.stderr)
-        return 1
-    print(decision.message)
+    done: list[tuple[str, str]] = []   # (object, recovery material) for everything already written
 
-    # 4: write the kernel and prove the write.
-    shutil.copy2(args.kernel, target)
-    if digest(target) != artifact:
-        print("error: the written kernel does not hash to the artifact; the previous one is in " + str(kernel_backup), file=sys.stderr)
+    def run(objects, **kwargs):
+        result = gate_module.write_protected(**kwargs)
+        print(("ok   " if result.allowed else "FAIL ") + result.message)
+        return result
+
+    # 1. the kernel, on MainOS
+    result = run(None, destination=target, source=args.kernel, backup_dir=args.backup_dir, reason=reason_kernel,
+                 verify=verify_kernel, apply=True, volume_root=args.mainos)
+    if not result.allowed:
+        print(f"stopped: nothing else was written; {len(done)} object(s) already written this run and their recovery is listed below",
+              file=sys.stderr)
         return 1
+    done.append(("kernel", str(result.backup)))
+    if result.previous_sha:
+        print(f"previous kernel {result.previous_sha}")
+
+    # 2. the adt, on MainOS, as its own object with its own decision
     if args.adt is not None:
-        adt_backup = args.backup_dir / "kernel.macho.adt.before-m1"
-        if adt_target.is_file():
-            ok, message = keep(adt_target, adt_backup)
-            print(("ok   " if ok else "FAIL ") + message)
-            if not ok:
-                return 1
-        shutil.copy2(args.adt, adt_target)
-        if digest(adt_target) != digest(args.adt):
-            print("error: the adt does not hash to the artifact's", file=sys.stderr)
+        result = run(None, destination=adt_target, source=args.adt, backup_dir=args.backup_dir, reason=reason_adt,
+                     verify=verify_kernel, apply=True, volume_root=args.mainos)
+        if not result.allowed:
+            print("stopped: the kernel is written and its recovery is listed; the adt and the configuration were not touched",
+                  file=sys.stderr)
             return 1
-        print(f"wrote {adt_target}")
-    print(f"wrote {target} sha256 {artifact}")
+        done.append(("adt", str(result.backup)))
 
-    # 5: the configuration is a protected object too, and gets its own backup and its own decision.
+    # 3. the configuration, on EFIESP, staged outside the phone first so write_protected() sees a plain source file
     if updated != text:
-        config_backup = args.backup_dir / "unixnu.toml.before-m1"
-        ok, message = keep(config, config_backup)
-        print(("ok   " if ok else "FAIL ") + message)
-        if not ok:
+        staged = args.backup_dir / "unixnu.toml.staged"
+        staged.write_text(updated, encoding="utf-8")
+        result = run(None, destination=config, source=staged, backup_dir=args.backup_dir, reason=reason_config,
+                     verify=verify_config, apply=True, volume_root=args.efiesp)
+        if not result.allowed:
+            print("stopped: the kernel and adt are written and their recovery is listed; the configuration was not changed",
+                  file=sys.stderr)
             return 1
-        decision = gate().authorise(config, replace=True, backup=config_backup, backup_matches=config,
-                                    reason="add the early-map boot argument for the M1 run",
-                                    verify="the loader log and the panel show the marker, and removing the token restores the previous boot")
-        if not decision.allowed:
-            print(decision.message, file=sys.stderr)
-            return 1
-        print(decision.message)
-        config.write_text(updated, encoding="utf-8")
+        done.append(("config", str(result.backup)))
         if TOKEN not in config.read_text(encoding="utf-8"):
             print("error: the configuration does not carry the token after the write", file=sys.stderr)
             return 1
-        print(f"wrote {config}")
+
+    print(f"wrote kernel {target}")
+    for name, backup in done:
+        print(f"  {name}: recovery {backup}")
 
     runbook = args.backup_dir / "handset-run.txt"
     runbook.write_text(
@@ -215,9 +213,8 @@ def main(argv: list[str] | None = None) -> int:
         f"artifact        : {args.kernel}\n"
         f"artifact sha256 : {artifact}\n"
         f"previous kernel : {existing or 'absent'}\n"
-        f"kernel backup   : {kernel_backup}\n"
-        f"config backup   : {args.backup_dir / 'unixnu.toml.before-m1'}\n"
-        f"volumes         : efiesp={args.efiesp} mainos={args.mainos}\n"
+        + "".join(f"recovery        : {name} {path}\n" for name, path in done)
+        + f"volumes         : efiesp={args.efiesp} mainos={args.mainos}\n"
         f"boot argument   : {TOKEN}\n",
         encoding="utf-8")
     print(f"runbook written to {runbook}")

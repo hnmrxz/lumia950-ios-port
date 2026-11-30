@@ -89,11 +89,12 @@ class DeployEarlyMapTests(unittest.TestCase):
     def test_the_backup_is_the_object_that_was_replaced(self):
         previous = self.kernel.read_bytes()
         self.assertEqual(self.run_deploy("--apply", "--backup-dir", str(self.backups)), 0)
-        kept = self.backups / "kernel.macho.before-m1"
-        self.assertTrue(kept.is_file())
-        self.assertEqual(kept.read_bytes(), previous, "the backup has to be the old kernel, byte for byte")
-        kept_config = self.backups / "unixnu.toml.before-m1"
-        self.assertEqual(kept_config.read_text(encoding="utf-8"), CONFIG)
+        kept = sorted(self.backups.glob("kernel.macho.*.before"))
+        self.assertTrue(kept, "the backup has to be outside the volume and hash-named")
+        self.assertIn(previous, [path.read_bytes() for path in kept], "the backup is the old kernel, byte for byte")
+        kept_config = sorted(self.backups.glob("unixnu.toml.*.before"))
+        self.assertTrue(kept_config, "and the configuration gets its own recovery file")
+        self.assertEqual(kept_config[0].read_text(encoding="utf-8"), CONFIG)
 
     def test_the_gate_is_asked_about_the_object_with_a_matching_backup(self):
         """A backup that is a copy of something else must not authorise the replacement."""
