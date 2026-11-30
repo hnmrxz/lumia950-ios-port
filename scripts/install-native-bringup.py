@@ -368,7 +368,9 @@ def install(args):
     decisions = {name: authorise_object(phone_file(name), backup, args)
                  for name in files if name != "EFI/BOOT/BOOTAA64.EFI"}
     fallback = "EFI/BOOT/BOOTAA64.EFI"
-    decisions[fallback] = authorise_object(PHONE / fallback, backup, args, replace=True)
+    # the actual path on the volume, not the stage's spelling: the test volume carries EFI/boot/BOOTAA64.EFI, and on a case-sensitive host
+    # "PHONE / fallback" would create a second file while the readback checks the real one
+    decisions[fallback] = authorise_object(phone_file(fallback), backup, args, replace=True)
     for name, data in files.items():
         if name != fallback:
             write_authorised(phone_file(name), data, decisions[name])
@@ -379,7 +381,7 @@ def install(args):
     # phone_identity: the payload files are already on the volume, so the pre-install "no EFI/UniXNU" refusal no longer applies --
     # what has to hold is that this is still the same volume and still a FAT ESP on the USB disk.
     measured_phone(args.volume_uuid, args.partition_uuid)
-    write_authorised(PHONE / fallback, files[fallback], decisions[fallback])
+    write_authorised(phone_file(fallback), files[fallback], decisions[fallback])
     sync()
     time.sleep(2)
     for name, data in files.items():
