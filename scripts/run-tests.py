@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Run every test in scripts/ that needs no outside input, and say why the others are skipped.
 
 The CI workflow used to list test files one command per line, so a new test could be added and
@@ -27,6 +27,7 @@ SELF_CONTAINED = (
     "test-boot-chain-guard.py",
     "test-boot-chain-io.py",
     "test-bootargs-abi.py",
+    "test-bootargs-window.py",
     "test-protected-writers.py",
     "test-early-marker.py",
     "test-early-map-arithmetic.py",

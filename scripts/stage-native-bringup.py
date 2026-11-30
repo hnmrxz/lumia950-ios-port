@@ -14,9 +14,14 @@ ROOT = Path(__file__).resolve().parents[1]
 # scripts/ is not a package; the shared ADT profile resolver is one file beside this one.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from board_profile import resolve_profile  # noqa: E402  (import after the path is set)
+import bootargs  # noqa: E402  (the pinned boot_args ABI and the command-line window)
 import menu_render  # noqa: E402
 
 CRYPTO_SYMBOLS = {"_source_corecrypto14_bootstrap", "_source_corecrypto14_status", "_corecrypto_kext_start"}
+
+# The test menu's kernel arguments. This stage wrote them straight into the configuration, so nothing checked them against the
+# loader's buffer; they are validated in menu_config() now, through the same function scripts/stage-kernel.py uses.
+KERNEL_ARGS = "-v keepsyms=1 debug=0x100 cpus=1"
 
 
 def adt_command(profile, adt, unique_chip_id):
@@ -203,12 +208,17 @@ def menu_config(menu_tree):
     and each one fails loudly if the committed file stops matching it.
     '''
     source = (Path(menu_tree) / "EFI/UniXNU/unixnu.toml").read_text()
+    # The arguments reach the kernel through the loader's fixed window, so they are checked here rather than trusted: a line that
+    # does not fit would be copied into a 608-byte structure whose bootFlags start.s reads at 0x2d0.
+    ok, why = bootargs.validate_command_line(KERNEL_ARGS)
+    if not ok:
+        raise ValueError(f"the test menu's kernel arguments do not fit the pinned ABI: {why}")
     insert = ('[[driver]]\npath = "Drivers/DarwinBoot.efi"\n\n'
               '[[entry]]\nid = "gpu"\ntitle = "Native Adreno hardware test"\n'
               'type = "efi"\npath = "Drivers/LumiaGpuPower.efi"\n\n'
               '[[entry]]\nid = "xnu"\ntitle = "Experimental XNU kernel - no iOS userspace"\n'
               'type = "xnu"\npath = "Payloads/kernel.macho"\n'
-              'args = "-v keepsyms=1 debug=0x100 cpus=1"\n')
+              f'args = "{KERNEL_ARGS}"\n')
     overrides = (
         # A test menu is picked by hand: 300 s leaves time to watch the panel and choose.
         ("timeout = 20", "timeout = 300", "boot countdown"),

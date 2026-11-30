@@ -10,6 +10,8 @@ import pathlib
 import re
 import shutil
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import bootargs  # noqa: E402  (the pinned command-line window: a switch list cannot outgrow it)
 ROOT = pathlib.Path(".").resolve()
 SKMEM = ("skmem_seg_size=16384 skmem_md_seg_size=16384 skmem_drv_buf_seg_size=65536 "
          "skmem_usr_buf_seg_size=16384 skmem_sysctl_skip=1")
@@ -28,6 +30,6 @@ config = esp / "EFI" / "UniXNU" / "unixnu.toml"
 text = config.read_text(encoding="utf-8")
 text = re.sub(r'^default = "xnu"$', 'default = "exit"', text, flags=re.M)
 text = re.sub(r"^timeout = \d+$", "timeout = 300", text, flags=re.M)
-text = re.sub(r'^args = "([^"]*)"$', lambda m: f'args = "{m.group(1)} {SKMEM}"', text, flags=re.M)
+text = bootargs.config_with_command_line(text, f"{bootargs.command_line_of(text)} {SKMEM}".rstrip())
 config.write_text(text, encoding="utf-8")
 print("args now:", [line for line in text.splitlines() if line.startswith("args")])

@@ -33,6 +33,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+import bootargs  # noqa: E402  (the pinned command-line window the configuration has to fit)
+
 CONFIG = "EFI/UniXNU/unixnu.toml"
 KERNEL = "EFI/UniXNU/Payloads/kernel.macho"
 ADT = "EFI/UniXNU/Payloads/kernel.macho.adt"
@@ -52,7 +55,12 @@ def digest(path: Path) -> str:
 
 
 def add_token(text: str, token: str) -> str:
-    """Append the token to the default entry's args, once."""
+    """Append the token to the default entry's args, once.
+
+    The line it produces is what the loader copies into DARWIN_BOOT_ARGS.CommandLine, so it is measured against the pinned window
+    before the configuration is written: appending a token to an already-long line would otherwise push the text past 607 bytes and
+    the loader would have nothing left to cut, or would cut where start.s reads bootFlags.
+    """
     lines = text.splitlines()
     for index, line in enumerate(lines):
         if line.strip().startswith("args") and "=" in line:
@@ -65,6 +73,9 @@ def add_token(text: str, token: str) -> str:
                 raise ValueError(f"cannot parse the args line: {line!r}")
             inner = value[1:-1]
             new_inner = (inner + " " + token).strip() if inner else token
+            ok, why = bootargs.validate_command_line(new_inner)
+            if not ok:
+                raise ValueError(f"adding {token!r} would not fit the loader's command-line window: {why}")
             lines[index] = f"{head}= {quote}{new_inner}{quote}"
             return "\n".join(lines) + "\n"
     raise ValueError("no args line in the configuration")
@@ -118,7 +129,11 @@ def main(argv: list[str] | None = None) -> int:
 
     existing = digest(target) if target.is_file() else None
     text = config.read_text(encoding="utf-8")
-    updated = add_token(text, TOKEN)
+    try:
+        updated = add_token(text, TOKEN)
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
 
     print(f"artifact  : {args.kernel} sha256 {artifact}")
     print(f"kernel    : {target} (current sha256 {existing or 'absent'})")

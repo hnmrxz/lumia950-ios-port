@@ -14,13 +14,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from dataclasses import dataclass, field
 
 # xnu-8796.141.3, pexpert/pexpert/arm64/boot.h
 XNU_BOOT_LINE_LENGTH = 608
-# UniXNU/DarwinBoot@d099354, DarwinBootPkg/Include/BootArgs.h before the P0-A patch
+# UniXNU/DarwinBoot@d099354, DarwinBootPkg/Include/BootArgs.h before the P0-A patch. It is kept as evidence of the drift the patch
+# removes, not as a capacity anything may use: `stale_capacity_findings` treats any other length as a finding.
 LOADER_BOOT_LINE_LENGTH_BEFORE = 1024
+
+# The window a command line may occupy. 608 bytes are reserved for the text *and* its NUL, so at most 607 bytes of UTF-8 text fit.
+# Everything that composes or checks a command line reads these two values, so the capacity cannot be restated 1000 or 1024 anywhere.
+COMMAND_LINE_CAPACITY = XNU_BOOT_LINE_LENGTH
+COMMAND_LINE_MAX_BYTES = COMMAND_LINE_CAPACITY - 1
 
 ALIGN = 8
 
@@ -108,6 +115,36 @@ def loader_layout(boot_line_length: int) -> Layout:
     ]).compute()
 
 
+_XNU = {}
+
+
+def pinned() -> Layout:
+    """The pinned layout, computed once: every check below reads the same numbers."""
+    if "layout" not in _XNU:
+        _XNU["layout"] = xnu_layout()
+    return _XNU["layout"]
+
+
+def command_line_window() -> dict:
+    """Where the command line sits, how long it may be, and where the kernel reads bootFlags.
+
+    This is the one place the window is stated. `validate_command_line` quotes it, the preflight C model is generated against it,
+    and scripts/check-bootargs-window.py uses it to reject a capacity that is not the pin's.
+    """
+    xnu = pinned()
+    start = xnu.offsets["CommandLine"]
+    capacity = xnu.field("CommandLine").size
+    return {
+        "offset": start,
+        "first": start,
+        "last": start + capacity - 1,
+        "capacity": capacity,
+        "max_bytes": capacity - 1,
+        "boot_flags": xnu.offsets["bootFlags"],
+        "struct_size": xnu.size,
+    }
+
+
 # the two names that mean the same thing on both sides
 PAIRS = [
     ("Revision", "Revision"),
@@ -145,18 +182,137 @@ def compare(boot_line_length: int = XNU_BOOT_LINE_LENGTH) -> list[str]:
     return problems
 
 
-def validate_command_line(text: str, limit: int = XNU_BOOT_LINE_LENGTH) -> tuple[bool, str]:
+def validate_command_line(text: str, limit: int = COMMAND_LINE_CAPACITY) -> tuple[bool, str]:
     """A command line must fit the ABI with room for its NUL, and must not carry one of its own.
 
-    Over-length is refused rather than truncated: truncating silently would put the boundary case exactly where start.s reads bootFlags.
+    Over-length is refused rather than truncated: truncating silently would put the boundary case exactly where start.s reads
+    bootFlags, and a line that filled all 608 bytes would leave the kernel no NUL to stop at -- the boot-progress and early-map
+    scanners walk the string until they meet one.
     """
     if "\0" in text:
         return False, "the command line carries a NUL, which would split the string the kernel reads"
     encoded = text.encode("utf-8")
     if len(encoded) > limit - 1:
+        window = command_line_window()
         return False, (f"the command line is {len(encoded)} bytes; the ABI allows at most {limit - 1} so the NUL fits "
-                       f"(start.s reads bootFlags at 0x{0x6c + limit + 4:x}, just past the NUL)")
+                       f"(start.s reads bootFlags at 0x{window['boot_flags']:x}, just past the NUL at "
+                       f"0x{window['first'] + limit - 1:x})")
     return True, f"{len(encoded)} bytes, fits in {limit} with its NUL"
+
+
+def command_line_bytes(text: str) -> int:
+    """The only length that matters: what the kernel's CHAR8 window will hold."""
+    return len(text.encode("utf-8"))
+
+
+# The single `args = "..."` line a loader configuration carries for a kernel entry.
+CONFIG_ARGS_LINE = re.compile(r'^args[ \t]*=[ \t]*"([^"\\]*)"[ \t]*$', re.M)
+
+
+def command_line_of(config_text: str) -> str:
+    """The command line a loader configuration holds, so a caller can extend it rather than restate it."""
+    found = CONFIG_ARGS_LINE.findall(config_text)
+    if len(found) != 1:
+        raise ValueError(f"the configuration has {len(found)} `args = \"...\"` lines; exactly one is expected")
+    return found[0]
+
+
+def config_with_command_line(config_text: str, line: str) -> str:
+    """Put `line` in the configuration's args line, refusing an over-length line instead of writing a truncated one.
+
+    Every experiment helper in scripts/ that rewrites a staged `unixnu.toml` goes through this, because a helper that composes its
+    own switch list is exactly where a 700-byte line used to reach the loader with nothing checking it.
+    """
+    ok, why = validate_command_line(line)
+    if not ok:
+        raise ValueError(why)
+    new_text, count = CONFIG_ARGS_LINE.subn(lambda _match: f'args = "{line}"', config_text)
+    if count != 1:
+        raise ValueError(f"the configuration has {count} `args = \"...\"` lines; exactly one is expected")
+    return new_text
+
+
+# Any declaration of a command-line buffer, in the spellings the repository uses (C, EDK2 C, Python models, headers).
+_CAPACITY_PATTERNS = (
+    re.compile(r"\bCommandLine\s*\[\s*(\d+)\s*\]"),
+    re.compile(r"\bcommand_line\s*\[\s*(\d+)\s*\]"),
+    re.compile(r"\bBOOT_LINE_LENGTH\s*[= ]\s*(\d+)"),
+    re.compile(r"\bCOMMAND_LINE_CAPACITY\s*=\s*(\d+)"),
+)
+
+
+def stale_capacity_findings(text: str, where: str = "") -> list[str]:
+    """Every place this text declares, or re-states, a command-line capacity that is not the pinned one.
+
+    A finding is `<where>:<line>: message`, so an audit can print it and an exemption can name it. The historical 1024 is not
+    exempted here: the file that records the drift is allowlisted by path in scripts/check-bootargs-window.py, with its reason.
+    """
+    findings = []
+    window = command_line_window()
+    for number, line in enumerate(text.splitlines(), start=1):
+        for pattern in _CAPACITY_PATTERNS:
+            for match in pattern.finditer(line):
+                declared = int(match.group(1))
+                if declared != window["capacity"]:
+                    findings.append(f"{where}:{number}: declares a command-line capacity of {declared}; the pin is "
+                                    f"{window['capacity']} ({window['max_bytes']} text bytes plus the NUL)")
+    return findings
+
+
+def render_xnu_boot_args_c() -> str:
+    """The pinned `struct boot_args` as freestanding C, generated from the field list above.
+
+    scripts/preflight-injectors.py compiles code against the structure XNU itself sees. Hand-writing that model is how it drifted
+    to `char CommandLine[1024]` and 32-bit pointer fields while claiming to be the pin; generating it means the model cannot
+    disagree with the layout every other check uses.
+    """
+    xnu = pinned()
+    types = {"u8": "uint8_t", "u16": "uint16_t", "u32": "uint32_t", "u64": "uint64_t", "ptr": "void *"}
+    lines = [
+        "/* generated by scripts/bootargs.py: render_xnu_boot_args_c() -- do not edit by hand */",
+        "/* xnu-8796.141.3 pexpert/pexpert/arm64/boot.h, BOOT_LINE_LENGTH "
+        f"{xnu.field('CommandLine').size} */",
+        "#include <stddef.h>",
+        "#include <stdint.h>",
+        "",
+        "struct Boot_Video {",
+        "    unsigned long v_baseAddr;",
+        "    unsigned long v_display;",
+        "    unsigned long v_rowBytes;",
+        "    unsigned long v_width;",
+        "    unsigned long v_height;",
+        "    unsigned long v_depth;",
+        "};",
+        "",
+        "typedef struct boot_args {",
+    ]
+    for item in xnu.fields:
+        if item.name == "Video":
+            lines.append("    struct Boot_Video Video;" + _trailing(item, xnu))
+        elif item.kind == "array":
+            lines.append(f"    char {item.name}[{item.count}];" + _trailing(item, xnu))
+        elif item.kind == "ptr":
+            lines.append(f"    {types[item.kind]}{item.name};" + _trailing(item, xnu))
+        else:
+            lines.append(f"    {types[item.kind]} {item.name};" + _trailing(item, xnu))
+    lines += [
+        "} boot_args;",
+        "",
+        "/* The offsets are asserted at compile time, so a model that drifts stops the preflight build rather than a phone. */",
+    ]
+    for name in ("Revision", "Version", "virtBase", "physBase", "memSize", "topOfKernelData", "Video", "machineType",
+                 "deviceTreeP", "deviceTreeLength", "CommandLine", "bootFlags", "memSizeActual"):
+        lines.append(f'_Static_assert(offsetof(boot_args, {name}) == 0x{xnu.offsets[name]:x}, "boot_args.{name} ABI");')
+    lines.append(f'_Static_assert(sizeof(boot_args) == 0x{xnu.size:x}, "sizeof(boot_args) ABI");')
+    lines.append(f'_Static_assert(sizeof(((boot_args *)0)->CommandLine) == {xnu.field("CommandLine").size}, '
+                 '"command line capacity ABI");')
+    return "\n".join(lines) + "\n"
+
+
+def _trailing(item: Field, xnu: Layout) -> str:
+    if item.name == "CommandLine":
+        return f"  /* 0x{xnu.offsets['CommandLine']:x}..0x{xnu.offsets['CommandLine'] + item.size - 1:x}, text then NUL */"
+    return f"  /* 0x{xnu.offsets[item.name]:x} */"
 
 
 def main(argv: list[str] | None = None) -> int:

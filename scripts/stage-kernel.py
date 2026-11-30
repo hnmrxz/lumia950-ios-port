@@ -52,6 +52,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # scripts/ is not a package; the shared ADT profile resolver is one file beside this one.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from board_profile import resolve_profile  # noqa: E402  (import after the path is set)
+import bootargs  # noqa: E402  (the pinned boot_args ABI and the command-line window)
 import menu_render  # noqa: E402
 
 BASE_TREE = ROOT / "payload"
@@ -66,8 +67,8 @@ KERNEL_NAME = "kernel.macho"
 # owns it now, because stage-native-bringup.py renders the same file through the same marker.
 MARKER = menu_render.MARKER
 
-# DarwinBoot's own limits: it copies the command line into a 1024-byte buffer, and the ADT
-# tool and payload step already refuse anything longer than 1000 bytes.
+# DarwinBoot copies the command line into DARWIN_BOOT_ARGS.CommandLine, which is the pinned XNU BOOT_LINE_LENGTH: 608 bytes with
+# 607 for the text and one for its NUL. The capacity is not restated here; scripts/bootargs.py owns it and this stage asks it.
 ARGUMENT = re.compile(r"[A-Za-z0-9_.\-]+(=[A-Za-z0-9_.,\-]+)?")
 
 MH_MAGIC_64 = 0xFEEDFACF
@@ -172,6 +173,14 @@ def check_kernel(path: Path) -> dict:
 
 
 def kernel_arguments(spec: dict, override: str | None) -> str:
+    """The one kernel command line this stage writes, checked against the ABI that will hold it.
+
+    This is the only place the repository composes the string DarwinBoot copies into `CommandLine`, so it is the only place the
+    length can be enforced. It used to compare characters against 1000 and call the loader's buffer 1024, which was wrong twice:
+    the pin is 608 bytes with 607 for text (so a 1000-byte line was accepted and then had to be truncated by the loader), and
+    `len()` counts characters, not the UTF-8 bytes the kernel reads. Over-length is refused here rather than cut, because a cut
+    lands exactly at the boundary where start.s reads bootFlags.
+    """
     arguments = spec.get("kernel_args", [])
     if not isinstance(arguments, list) or not all(isinstance(item, str) for item in arguments):
         fail("board.toml [payload] kernel_args is not an array of strings")
@@ -181,8 +190,9 @@ def kernel_arguments(spec: dict, override: str | None) -> str:
         if not ARGUMENT.fullmatch(argument):
             fail(f"unsupported kernel argument: {argument!r}")
     line = " ".join(arguments)
-    if len(line) > 1000:
-        fail(f"the kernel command line is {len(line)} bytes; DarwinBoot's buffer is 1024")
+    ok, why = bootargs.validate_command_line(line)
+    if not ok:
+        fail(f"{why}; the line would be written to {CONFIG_REL} for DarwinBoot to copy into DARWIN_BOOT_ARGS.CommandLine")
     return line
 
 

@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import bootargs  # noqa: E402  (the pinned command-line window: a switch list cannot outgrow it)
 ROOT = pathlib.Path(".").resolve()
 KERNEL = ROOT / "out" / "daif-check" / "mach.development.bcm2837.unstripped"
 EXTRA = sys.argv[1] if len(sys.argv) > 1 else "skmem_sysctl_skip=1"
@@ -30,7 +32,7 @@ config = esp / "EFI" / "UniXNU" / "unixnu.toml"
 text = config.read_text(encoding="utf-8")
 text = re.sub(r'^default = "xnu"$', 'default = "exit"', text, flags=re.M)
 text = re.sub(r"^timeout = \d+$", "timeout = 300", text, flags=re.M)
-text = re.sub(r'^args = "([^"]*)"$', lambda m: f'args = "{m.group(1)} {EXTRA}"', text, flags=re.M)
+text = bootargs.config_with_command_line(text, f"{bootargs.command_line_of(text)} {EXTRA}".rstrip())
 config.write_text(text, encoding="utf-8")
 print("args:", [line for line in text.splitlines() if line.startswith("args")][0])
 

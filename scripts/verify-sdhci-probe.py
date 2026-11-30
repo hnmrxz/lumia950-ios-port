@@ -4,6 +4,8 @@ import subprocess
 import sys
 import shutil
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import bootargs  # noqa: E402  (the pinned command-line window: a switch list cannot outgrow it)
 ROOT = pathlib.Path(".").resolve()
 KERNEL = ROOT / "out" / "earlymap" / "mach.development.bcm2837.unstripped"
 BASE_ESP = ROOT / "out" / "qemu-phone-esp"
@@ -18,7 +20,7 @@ config = esp / "EFI" / "UniXNU" / "unixnu.toml"
 text = config.read_text(encoding="utf-8")
 text = re.sub(r'^default = "xnu"$', 'default = "exit"', text, flags=re.M)
 text = re.sub(r"^timeout = \d+$", "timeout = 300", text, flags=re.M)
-text = re.sub(r'^args = "[^"]*"$', 'args = "-v cpus=1 lumia-bars2 skmem_sysctl_skip=1 lumia-sdhci-probe"', text, flags=re.M)
+text = bootargs.config_with_command_line(text, "-v cpus=1 lumia-bars2 skmem_sysctl_skip=1 lumia-sdhci-probe")
 config.write_text(text, encoding="utf-8")
 
 output = ROOT / "out" / "qemu-sdhci-probe-run"

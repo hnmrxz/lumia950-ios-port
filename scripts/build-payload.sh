@@ -58,7 +58,9 @@ else
 fi
 # P0-A of M1-B: the loader's boot_args must be the structure the pinned XNU reads. Its CommandLine was 1024 bytes with BootFlags at 0x470,
 # while xnu-8796.141.3 reads 608 bytes with bootFlags at 0x2D0 -- and start.s reads BA_BOOT_FLAGS directly, so the old layout made it read
-# from inside the command line. The patch is layout only; the command-line window is checked where the line is written.
+# from inside the command line. The patch is layout only: the window itself is enforced host-side, by scripts/bootargs.py -- the stagers
+# refuse a line longer than 607 bytes, the configuration checker refuses one already staged, and scripts/check-bootargs-window.py fails the
+# tree if anything restates the number.
 if git -C "$DARWINBOOT" apply --reverse --check "$ROOT/ci/darwinboot-bootargs-abi.patch" >/dev/null 2>&1; then
   echo "== DarwinBoot: boot_args layout already matches the pinned XNU"
 else

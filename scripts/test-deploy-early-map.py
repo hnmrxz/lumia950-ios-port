@@ -140,6 +140,19 @@ class DeployEarlyMapTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(self.kernel.read_bytes(), b"the kernel that is deployed")
 
+    def test_the_token_is_refused_when_the_line_no_longer_fits_the_loader(self):
+        """The fixture's args line goes into a configuration the loader reads, so it has to fit the pinned window."""
+        bootargs = self.module.bootargs
+        ok, why = bootargs.validate_command_line("-v lumia-bars2")
+        self.assertTrue(ok, f"the fixture's own command line must be valid: {why}")
+        room_for_the_token = bootargs.COMMAND_LINE_MAX_BYTES - len(" " + self.module.TOKEN) + 1
+        self.config.write_text(f'[[entry]]\nname = "xnu"\nargs = "{"a" * room_for_the_token}"\n',
+                              encoding="utf-8")
+        before = self.config.read_bytes()
+        code = self.run_deploy("--apply", "--backup-dir", str(self.backups))
+        self.assertEqual(code, 1, "a token that would overflow the window must stop the run")
+        self.assertEqual(self.config.read_bytes(), before, "and the configuration must be left alone")
+
 
 if __name__ == "__main__":
     unittest.main()

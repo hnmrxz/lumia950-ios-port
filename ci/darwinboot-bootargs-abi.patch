@@ -12,7 +12,10 @@
 // at 0x2D0 it was reading from inside the loader's command line: harmless while the line stayed under 612 bytes, and a silent
 // misinterpretation above that.
 //
-// The window size is checked where the command line is written, so this patch is layout only.
+// The window size is checked where the command line is written: the stagers refuse a line above 607 bytes through
+// scripts/bootargs.py:validate_command_line, scripts/check-payload.py refuses one already in a staged configuration, and
+// scripts/check-bootargs-window.py fails the tree if any file restates the capacity. This patch is layout only, because the loader's
+// own copy site is not in this repository and cannot be compiled here.
 
 --- a/DarwinBootPkg/Include/BootArgs.h
 +++ b/DarwinBootPkg/Include/BootArgs.h

@@ -28,6 +28,7 @@ except ModuleNotFoundError:  # 3.11+
     sys.exit("python3.11 or newer is required (tomllib)")
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import bootargs  # noqa: E402  (the pinned boot_args ABI and the command-line window)
 import panel  # noqa: E402  (the panel geometry, shared with check-screenshot.py)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -161,6 +162,13 @@ def check_entries(root: dict, report: Report) -> list[dict]:
                 report.error(f"{where} needs equally long, non-empty confirm_titles and confirm_args")
             elif not all(isinstance(item, str) for item in titles + args):
                 report.error(f"{where} confirm_titles and confirm_args must be strings")
+        if kind == "xnu" and isinstance(entry.get("args"), str):
+            # A `xnu` entry's args are the kernel command line: DarwinBoot copies them into DARWIN_BOOT_ARGS.CommandLine, whose
+            # capacity is the pinned BOOT_LINE_LENGTH. The staged tree is what the phone reads, so the check belongs here too and
+            # not only in the stager that produced it.
+            ok, why = bootargs.validate_command_line(entry["args"])
+            if not ok:
+                report.error(f"{where}.args is the kernel command line and {why}")
     return entries
 
 
