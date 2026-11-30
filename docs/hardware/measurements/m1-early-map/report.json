@@ -633,5 +633,45 @@
       "Same artifact, same six forms, three times: every boot reaches root-wait with ESR 0 and the same state code per form. That is what repeatability looks like in the emulator, and it is the strongest statement available without the handset.",
       "It does not touch the handset clause at all: no boot on the phone has happened, so nothing here is handset evidence."
     ]
+  },
+  "handset_deploy_2026_11_30": {
+    "what": "The early-map kernel was written to the handset through the repaired deployment path, and the write was verified by re-reading the volumes",
+    "volumes": {
+      "efiesp": "R:",
+      "mainos": "H:"
+    },
+    "artifact": {
+      "sha256": "661770a93051a375087a26f0a4ac3a3aafe51a7403e2d76f9ed47eb171488139",
+      "build": "46034996420",
+      "commit": "37abf24"
+    },
+    "replaced": {
+      "kernel": {
+        "before": "79c469c469c01caf0706edf18958fee062a79e04ffc178a3aecfbcf745fd6fe1",
+        "backup": "out/handset-backup/kernel.macho.before-m1"
+      },
+      "adt": {
+        "before": "b2a6f00065687bb7fff0e568288658fe60b32701af837183a3f56e42f3a26990",
+        "backup": "out/handset-backup/kernel.macho.adt.before-m1",
+        "unchanged": true
+      },
+      "config": {
+        "before_sha256": "608605f01c1e57aca87e08eaba2e615ccae198d332f6ca932a122efedb913c8b",
+        "backup": "out/handset-backup/unixnu.toml.before-m1"
+      }
+    },
+    "verified_after_write": {
+      "kernel_sha256_on_phone": "661770a93051a375087a26f0a4ac3a3aafe51a7403e2d76f9ed47eb171488139",
+      "token_count": 1,
+      "args": "-v cpus=1 lumia-bars2 skmem_sysctl_skip=1 lumia-skip-rtclock lumia-skip-topology lumia-skip-timercall lumia-skip-cpuinit lumia-skip-processor lumia-early-map"
+    },
+    "gate_decisions": [
+      "allowed: replace H:/EFI/UniXNU/Payloads/kernel.macho (efi/unixnu/**); backup matches the object being replaced",
+      "allowed: replace R:/EFI/UniXNU/unixnu.toml (efi/unixnu/**); backup matches the object being replaced"
+    ],
+    "reading": [
+      "The write is real hardware interaction and is verified by reading the volumes back: the kernel on MainOS hashes to the artifact and the configuration carries the argument once.",
+      "It is not evidence that XNU boots. That needs the power cycle and the photograph, which is the next step."
+    ]
   }
 }
