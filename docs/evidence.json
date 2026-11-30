@@ -1220,6 +1220,22 @@
         }
       ],
       "limits": "Static analysis plus the existing photograph: the phone copies' hashes were not read back, the fill's runtime extent is unknown, and a green band proves loader code ran before the jump, not that the kernel executed any instruction"
+    },
+    {
+      "id": "m1b-entry-diagnostics-design",
+      "what": "Read-only design audit of the XNU entry ladder: the pinned start.s sequence from __start to arm_init was read and ordered, the existing red-band marker audited against the loader green bar (which covers framebuffer bytes 0..1/16, i.e. rows 0..119, overlapping rows 8..15 the marker draws), the boot_args ABI drift confirmed against both pinned headers (XNU sizeof 0x2E0 with bootFlags at 0x2D0 inside the loader CommandLine[1024]), and every deployment writer checked for the boot-chain gate",
+      "label": "source-reviewed",
+      "evidence": [
+        {
+          "label": "source-reviewed",
+          "path": "docs/hardware/m1b-entry-diagnostics-design.md"
+        },
+        {
+          "label": "source-reviewed",
+          "path": "docs/hardware/m1b-design-a-loader-disassembly.md"
+        }
+      ],
+      "limits": "Design and audit only: nothing was built, deployed or run; the ladder positions, the B2 mapping question and the boot_args fix all await review"
     }
   ]
 }
