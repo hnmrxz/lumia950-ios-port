@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import importlib.util
 import shutil
 import sys
 from pathlib import Path
@@ -29,6 +30,15 @@ KERNEL = "kernel.macho"
 SIDECAR = "kernel.macho.adt"
 MANIFEST = "DEPLOYED.txt"
 PREVIOUS = "kernel.macho.prev"
+
+
+def gate():
+    """The one place protected replacements are authorised, backed up and verified."""
+    spec = importlib.util.spec_from_file_location("boot_chain_io", Path(__file__).resolve().parent / "boot-chain-io.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def digest(path: Path) -> str:
@@ -70,6 +80,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="directory holding kernel.macho, or a staged EFI/UniXNU/Payloads tree")
     parser.add_argument("--apply", action="store_true", help="actually write")
     parser.add_argument("--dry-run", action="store_true", help="report only (the default)")
+    parser.add_argument("--backup-dir", type=Path, default=None,
+                        help="outside the volume; required with --apply (one backup per replaced object)")
+    parser.add_argument("--reason", default="put a chosen kernel on the handset for the A/B run")
+    parser.add_argument("--verify", default="the next boot reports the kernel hash this script wrote")
     args = parser.parse_args(argv)
     if args.apply and args.dry_run:
         parser.error("--apply and --dry-run contradict each other")
@@ -103,37 +117,51 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     target.mkdir(parents=True, exist_ok=True)
+    if args.backup_dir is None:
+        print("error: --apply needs --backup-dir outside the volume", file=sys.stderr)
+        return 1
     current = target / KERNEL
     previous_note = "(none)"
-    if current.is_file():
-        previous_sha = digest(current)
-        if previous_sha != kernel_sha:
-            shutil.copy2(current, target / PREVIOUS)
-            previous_note = f"{previous_sha} kept as {PREVIOUS}"
-        else:
-            previous_note = f"{previous_sha} (identical, not copied)"
-        print(f"previous {previous_sha[:16]}")
-
-    shutil.copy2(kernel, current)
+    result = gate().write_protected(current, kernel, backup_dir=args.backup_dir, reason=args.reason,
+                                    verify=args.verify, apply=True)
+    print(("ok   " if result.allowed else "FAIL ") + result.message)
+    if not result.allowed:
+        return 1
+    if result.previous_sha:
+        previous_note = f"{result.previous_sha} kept as {result.backup}"
+        print(f"previous {result.previous_sha[:16]}")
     written_sha = digest(current)
     if written_sha != kernel_sha:
         print(f"error: {current} hashes {written_sha}, expected {kernel_sha}", file=sys.stderr)
         return 1
 
     if sidecar:
-        shutil.copy2(sidecar, target / SIDECAR)
-        if digest(target / SIDECAR) != sidecar_sha:
-            print(f"error: {target / SIDECAR} does not match its source", file=sys.stderr)
+        # the sidecar belongs to the kernel: its own backup, its own decision, never the kernel's
+        sidecar_result = gate().write_protected(target / SIDECAR, sidecar, backup_dir=args.backup_dir,
+                                                reason=args.reason + " (sidecar)", verify=args.verify, apply=True)
+        print(("ok   " if sidecar_result.allowed else "FAIL ") + sidecar_result.message)
+        if not sidecar_result.allowed:
             return 1
 
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    (target / MANIFEST).write_text(
+    manifest = target / MANIFEST
+    manifest_text = (
         f"deployed   {stamp}\n"
         f"kernel     {kernel_sha}\n"
         f"sidecar    {sidecar_sha}\n"
         f"source     {args.kernel}\n"
-        f"previous   {previous_note}\n",
-        encoding="utf-8")
+        f"previous   {previous_note}\n"
+        f"reason     {args.reason}\n"
+        f"verify     {args.verify}\n")
+    # the manifest is inside the protected tree as well; write it to a temporary file and let the gate place it
+    staged = Path(args.backup_dir) / f"{MANIFEST}.staged"
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    staged.write_text(manifest_text, encoding="utf-8")
+    manifest_result = gate().write_protected(manifest, staged, backup_dir=args.backup_dir,
+                                             reason=args.reason + " (manifest)", verify=args.verify, apply=True)
+    print(("ok   " if manifest_result.allowed else "FAIL ") + manifest_result.message)
+    if not manifest_result.allowed:
+        return 1
 
     print()
     print("written and verified:")

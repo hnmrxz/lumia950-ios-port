@@ -56,6 +56,16 @@ else
   git -C "$DARWINBOOT" apply "$ROOT/ci/darwinboot-handoff-label.patch"
   echo "== DarwinBoot: label distinguishes loader handoff from XNU execution"
 fi
+# P0-A of M1-B: the loader's boot_args must be the structure the pinned XNU reads. Its CommandLine was 1024 bytes with BootFlags at 0x470,
+# while xnu-8796.141.3 reads 608 bytes with bootFlags at 0x2D0 -- and start.s reads BA_BOOT_FLAGS directly, so the old layout made it read
+# from inside the command line. The patch is layout only; the command-line window is checked where the line is written.
+if git -C "$DARWINBOOT" apply --reverse --check "$ROOT/ci/darwinboot-bootargs-abi.patch" >/dev/null 2>&1; then
+  echo "== DarwinBoot: boot_args layout already matches the pinned XNU"
+else
+  git -C "$DARWINBOOT" apply "$ROOT/ci/darwinboot-bootargs-abi.patch"
+  echo "== DarwinBoot: boot_args aligned to xnu-8796.141.3 (CommandLine 608, BootFlags 0x2D0, sizeof 0x2E0)"
+fi
+
 
 echo "== UniXNU and UniXNUDxe"
 UNIXNU_EDK2=$EDK2 JOBS=$JOBS PYTHON_COMMAND=$PYTHON "$UNIXNU/package/build.sh" -b "$TARGET" -t "$TOOLCHAIN"

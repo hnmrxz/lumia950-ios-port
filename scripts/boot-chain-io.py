@@ -124,6 +124,98 @@ def authorise(destination: Path, *, replace: bool = False, delete: bool = False,
                     protected)
 
 
+class WriteResult:
+    """What one protected write did, so a caller can print it and a test can assert it."""
+
+    __slots__ = ("allowed", "message", "destination", "backup", "written_sha", "previous_sha", "restored")
+
+    def __init__(self, allowed, message, destination, backup=None, written_sha=None, previous_sha=None, restored=False):
+        self.allowed = allowed
+        self.message = message
+        self.destination = destination
+        self.backup = backup
+        self.written_sha = written_sha
+        self.previous_sha = previous_sha
+        self.restored = restored
+
+    def __repr__(self):
+        return (f"WriteResult(allowed={self.allowed!r}, destination={self.destination!r}, backup={self.backup!r}, "
+                f"written={self.written_sha!r}, restored={self.restored!r})")
+
+
+def write_protected(destination: Path, source: Path, *, backup_dir: Path | None, reason: str | None,
+                    verify: str | None, apply: bool = True, exists: bool | None = None,
+                    writer=None) -> WriteResult:
+    """Replace one protected object: back it up outside the volume, prove the backup, ask the gate, write, prove the write.
+
+    Every protected object gets its own call, its own backup and its own decision. That is deliberate: a decision recorded for the kernel must
+    never authorise the configuration, and a backup that is not a byte copy of the object being replaced is not a recovery file.
+
+    `writer` exists for tests: a writer that corrupts the destination must be caught by the post-write hash and rolled back.
+    """
+    import shutil
+
+    destination = Path(destination)
+    source = Path(source)
+    present = destination.exists() if exists is None else exists
+
+    if not source.is_file():
+        return WriteResult(False, f"refused: the source {source} does not exist", destination)
+
+    if not apply:
+        decision = authorise(destination, replace=present, exists=present,
+                             backup=(backup_dir or Path(".")) if present else None,
+                             reason=reason, verify=verify) if not present else Decision(
+            True, f"dry run: would back {destination} up to {backup_dir} and write {source.name}", None)
+        return WriteResult(decision.allowed, decision.message, destination)
+
+    if present and backup_dir is None:
+        return WriteResult(False, f"refused: replacing {destination} needs --backup-dir outside the volume", destination)
+
+    backup = None
+    previous_sha = None
+    if present:
+        previous_sha = digest(destination)
+        backup_dir = Path(backup_dir)
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        backup = backup_dir / f"{destination.name}.{previous_sha[:12]}.before"
+        try:
+            shutil.copy2(destination, backup)
+        except OSError as error:
+            return WriteResult(False, f"refused: could not copy {destination} to {backup}: {error}", destination)
+        if digest(backup) != previous_sha:
+            return WriteResult(False, f"refused: the backup {backup} does not hash to {destination}", destination)
+
+    decision = authorise(destination, replace=present, exists=present, backup=backup,
+                         backup_matches=destination if present else None, reason=reason, verify=verify)
+    if not decision.allowed:
+        return WriteResult(False, decision.message, destination, backup=backup, previous_sha=previous_sha)
+
+    wanted = digest(source)
+    write = writer or shutil.copy2
+    try:
+        write(source, destination)
+    except OSError as error:
+        return WriteResult(False, f"FAILED: writing {destination} raised {error}", destination, backup=backup,
+                           previous_sha=previous_sha)
+    written = digest(destination)
+    if written != wanted:
+        # the write did not land as intended: put the previous object back rather than leave a half-replaced protected file
+        restored = False
+        if backup is not None and backup.is_file():
+            try:
+                shutil.copy2(backup, destination)
+                restored = digest(destination) == previous_sha
+            except OSError:
+                restored = False
+        return WriteResult(False, f"FAILED: {destination} hashed {written[:16]} after the write, wanted {wanted[:16]}"
+                                  + ("; previous object restored" if restored else "; RESTORE FAILED"),
+                           destination, backup=backup, written_sha=written, previous_sha=previous_sha, restored=restored)
+
+    return WriteResult(True, f"allowed: wrote {destination} sha256 {written} (backup {backup})", destination,
+                       backup=backup, written_sha=written, previous_sha=previous_sha)
+
+
 def inventory_of(root: Path) -> dict:
     return GUARD.inventory(root)
 

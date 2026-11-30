@@ -14,11 +14,20 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import shutil
 import sys
 from pathlib import Path
 
 DESTINATION = Path("EFI") / "UniXNU" / "Payloads"
+
+
+def gate():
+    spec = importlib.util.spec_from_file_location("boot_chain_io", Path(__file__).resolve().parent / "boot-chain-io.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def digest(path: Path) -> str:
@@ -34,7 +43,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--apply", action="store_true",
                         help="write the files; without it only the plan is printed")
     parser.add_argument("--backup", type=Path, default=None,
-                        help="directory that keeps the replaced files (default: <phone>/Payloads.previous)")
+                        help="directory outside the volume that keeps the replaced files; required with --apply")
+    parser.add_argument("--reason", default="copy the staged payload tree to MainOS")
+    parser.add_argument("--verify", default="the next boot loads the payload hashes printed here")
     args = parser.parse_args(argv)
 
     source = args.stage / DESTINATION
@@ -46,6 +57,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     target = args.phone / DESTINATION
+    if args.apply and args.backup is None:
+        print("error: --apply needs --backup outside the volume", file=sys.stderr)
+        return 1
     backup = args.backup or (args.phone / "EFI" / "UniXNU" / "Payloads.previous")
     files = sorted(path for path in source.rglob("*") if path.is_file())
     if not files:
@@ -60,15 +74,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {relative}  {path.stat().st_size} bytes  sha256 {digest(path)[:16]}")
         if not args.apply:
             continue
-        if destination.exists():
-            keep = backup / relative
-            keep.parent.mkdir(parents=True, exist_ok=True)
-            if not keep.exists():
-                shutil.copy2(destination, keep)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, destination)
-        if digest(destination) != digest(path):
-            print(f"error: {destination} did not verify after the write", file=sys.stderr)
+        # Each file gets its own backup and its own decision: a decision recorded for one payload file must not authorise the next one.
+        result = gate().write_protected(destination, path, backup_dir=backup, reason=args.reason,
+                                        verify=args.verify, apply=True)
+        print(("      ok   " if result.allowed else "      FAIL ") + result.message)
+        if not result.allowed:
             return 1
     if args.apply:
         print(f"installed {len(files)} file(s); replaced copies (if any) are in {backup}")

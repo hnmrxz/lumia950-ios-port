@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+//
+// P0-A: make the loader's boot_args layout the one the pinned XNU reads.
+//
+// The pinned xnu-8796.141.3 pexpert/pexpert/arm64/boot.h has BOOT_LINE_LENGTH 608, so its structure is
+//
+//     Revision 0x00, Version 0x02, virtBase 0x08, physBase 0x10, memSize 0x18, topOfKernelData 0x20,
+//     Video 0x28..0x57, machineType 0x58, deviceTreeP 0x60, deviceTreeLength 0x68, CommandLine[608] 0x6C,
+//     bootFlags 0x2D0, memSizeActual 0x2D8, sizeof 0x2E0
+//
+// while this loader used CommandLine[1024], BootFlags 0x470, MemorySizeActual 0x478, sizeof 0x480. start.s reads BA_BOOT_FLAGS directly, so
+// at 0x2D0 it was reading from inside the loader's command line: harmless while the line stayed under 612 bytes, and a silent
+// misinterpretation above that.
+//
+// The window size is checked where the command line is written, so this patch is layout only.
+
+--- a/DarwinBootPkg/Include/BootArgs.h
++++ b/DarwinBootPkg/Include/BootArgs.h
+@@
+-  CHAR8   CommandLine[1024];
++  CHAR8   CommandLine[608];
+   UINT32  FlagsPadding;
+   UINT64  BootFlags;
+   UINT64  MemorySizeActual;
+ } DARWIN_BOOT_ARGS;
+ 
+ STATIC_ASSERT (OFFSET_OF (DARWIN_BOOT_ARGS, DeviceTree) == 0x60, "DT ABI");
+ STATIC_ASSERT (OFFSET_OF (DARWIN_BOOT_ARGS, Video) == 0x28, "video ABI");
+ STATIC_ASSERT (OFFSET_OF (DARWIN_BOOT_ARGS, CommandLine) == 0x6c, "command line ABI");
+-STATIC_ASSERT (OFFSET_OF (DARWIN_BOOT_ARGS, MemorySizeActual) == 0x478, "memory ABI");
+-STATIC_ASSERT (sizeof (DARWIN_BOOT_ARGS) == 0x480, "boot_args ABI");
++STATIC_ASSERT (OFFSET_OF (DARWIN_BOOT_ARGS, BootFlags) == 0x2d0, "boot flags ABI");
++STATIC_ASSERT (OFFSET_OF (DARWIN_BOOT_ARGS, MemorySizeActual) == 0x2d8, "memory ABI");
++STATIC_ASSERT (sizeof (DARWIN_BOOT_ARGS) == 0x2e0, "boot_args ABI");
++STATIC_ASSERT (sizeof (((DARWIN_BOOT_ARGS *)0)->CommandLine) == 608, "command line length ABI");
+ 
+ #endif

@@ -37,10 +37,12 @@ class DeployKernelTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
-    def run_deploy(self, staged=None, apply=True):
+    def run_deploy(self, staged=None, apply=True, backups=True):
         arguments = ["--efiesp", "R:", "--mainos", str(self.mainos),
                      "--kernel", str(staged or self.staged)]
         arguments.append("--apply" if apply else "--dry-run")
+        if apply and backups:
+            arguments += ["--backup-dir", str(Path(self.temporary.name) / "backups")]
         return self.module.main(arguments)
 
     def payload(self):
@@ -65,11 +67,13 @@ class DeployKernelTests(unittest.TestCase):
         (other / "kernel.macho").write_bytes(b"kernel-B" * 32)
         (other / "kernel.macho.adt").write_bytes(b"adt-B")
         self.assertEqual(self.run_deploy(staged=other), 0)
-        previous = self.payload() / "kernel.macho.prev"
-        self.assertTrue(previous.is_file())
-        self.assertEqual(previous.read_bytes(), self.kernel_bytes)
+        kept = list((Path(self.temporary.name) / "backups").glob("kernel.macho.*.before"))
+        self.assertTrue(kept, "the replaced kernel is kept outside the volume")
+        hashes = {hashlib.sha256(path.read_bytes()).hexdigest() for path in kept}
+        self.assertIn(hashlib.sha256(self.kernel_bytes).hexdigest(), hashes)
         manifest = (self.payload() / "DEPLOYED.txt").read_text(encoding="utf-8")
-        self.assertIn("kernel.macho.prev", manifest)
+        self.assertIn("kernel.macho.", manifest)
+        self.assertIn("reason", manifest)
 
     def test_deploying_the_same_kernel_does_not_copy_a_previous(self):
         self.assertEqual(self.run_deploy(), 0)
@@ -85,6 +89,25 @@ class DeployKernelTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.module.main(["--efiesp", "R:", "--mainos", str(self.mainos),
                               "--kernel", str(self.staged), "--apply", "--dry-run"])
+
+    def test_apply_without_a_backup_directory_is_refused(self):
+        """P0-B: a protected replacement without a backup outside the volume must not happen."""
+        self.assertEqual(self.run_deploy(backups=False), 1)
+        self.assertFalse((self.payload() / "kernel.macho").exists())
+
+    def test_the_backup_of_the_replaced_kernel_is_outside_the_volume(self):
+        self.assertEqual(self.run_deploy(), 0)
+        first = (self.payload() / "kernel.macho").read_bytes()
+        replacements = Path(self.temporary.name) / "second" / "EFI" / "UniXNU" / "Payloads"
+        replacements.mkdir(parents=True)
+        (replacements / "kernel.macho").write_bytes(b"a different kernel")
+        self.assertEqual(self.module.main(["--efiesp", "R:", "--mainos", str(self.mainos),
+                                           "--kernel", str(replacements), "--apply",
+                                           "--backup-dir", str(Path(self.temporary.name) / "backups")]), 0)
+        kept = list((Path(self.temporary.name) / "backups").glob("kernel.macho.*.before"))
+        self.assertTrue(kept, "the replaced kernel must be kept outside the volume")
+        hashes = {hashlib.sha256(path.read_bytes()).hexdigest() for path in kept}
+        self.assertIn(hashlib.sha256(first).hexdigest(), hashes)
 
 
 if __name__ == "__main__":

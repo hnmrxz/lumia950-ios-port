@@ -1236,6 +1236,26 @@
         }
       ],
       "limits": "Design and audit only: nothing was built, deployed or run; the ladder positions, the B2 mapping question and the boot_args fix all await review"
+    },
+    {
+      "id": "m1b-p0-abi-deploy-governance",
+      "what": "P0-A/P0-B: the loader boot_args layout is patched to the pinned XNU one (CommandLine 608, BootFlags 0x2D0, MemorySizeActual 0x2D8, sizeof 0x2E0) with a host-side field-by-field comparison and command-line rules, and the three writers that bypassed the gate now share one protected write that backs up outside the volume, proves the backup, asks the gate per object, verifies the write and rolls back on mismatch; a repository audit and CI step fail on any new ungated writer",
+      "label": "host-tested",
+      "evidence": [
+        {
+          "label": "host-tested",
+          "path": "docs/hardware/m1b-p0-abi-deploy-governance.md"
+        },
+        {
+          "label": "host-tested",
+          "path": "scripts/test-bootargs-abi.py"
+        },
+        {
+          "label": "host-tested",
+          "path": "scripts/test-protected-writers.py"
+        }
+      ],
+      "limits": "Host tests only: nothing was built or deployed. The loader patch has not been exercised by a real EDK2 build, so the aligned layout is proven by header comparison and the ABI test, not by a compiled loader"
     }
   ]
 }

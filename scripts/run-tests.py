@@ -26,6 +26,8 @@ SELF_CONTAINED = (
     "test-check-phase.py",
     "test-boot-chain-guard.py",
     "test-boot-chain-io.py",
+    "test-bootargs-abi.py",
+    "test-protected-writers.py",
     "test-early-marker.py",
     "test-early-map-arithmetic.py",
     "test-early-map-model.py",

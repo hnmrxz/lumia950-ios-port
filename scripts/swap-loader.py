@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import re
 import shutil
 import sys
@@ -24,6 +25,14 @@ from pathlib import Path
 
 LOADER = Path("EFI") / "BOOT" / "BOOTAA64.EFI"
 BACKUP = Path("EFI") / "BOOT" / "BOOTAA64.EFI.before-control-mark"
+
+
+def gate():
+    spec = importlib.util.spec_from_file_location("boot_chain_io", Path(__file__).resolve().parent / "boot-chain-io.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def digest(path: Path) -> str:
@@ -47,6 +56,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--apply", action="store_true", help="install the control mark (needs --control-mark)")
     parser.add_argument("--restore", action="store_true", help="put the backed-up loader back")
     parser.add_argument("--show", action="store_true", help="report the current state and do nothing else")
+    parser.add_argument("--backup-dir", type=Path, default=None,
+                        help="outside the volume; required with --apply")
+    parser.add_argument("--reason", default="install the control mark as the boot option")
+    parser.add_argument("--verify", default="the panel shows the control mark after a power cycle")
     args = parser.parse_args(argv)
 
     # "R:" alone is a drive-relative path, not a directory; a POSIX path must be left exactly as given, which is what
@@ -67,33 +80,39 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.restore:
-        if not backup.is_file():
-            print("error: no backup to restore", file=sys.stderr)
+        if args.backup_dir is None or not Path(args.backup_dir).is_dir():
+            print("error: --restore needs --backup-dir holding the hash-named backup", file=sys.stderr)
             return 1
-        wanted = digest(backup)
-        shutil.copy2(backup, loader)
-        if digest(loader) != wanted:
-            print("error: the restored file does not hash to the backup", file=sys.stderr)
+        candidates = sorted(Path(args.backup_dir).glob(f"{loader.name}.*.before"))
+        if not candidates:
+            print(f"error: no {loader.name}.*.before in {args.backup_dir}", file=sys.stderr)
             return 1
-        print(f"restored: {loader}  sha256 {wanted[:16]}")
+        # the newest backup is the one this tool wrote last; restoring it is itself a protected replacement, so it goes through the gate
+        source = candidates[-1]
+        result = gate().write_protected(loader, source, backup_dir=Path(args.backup_dir) / "restore",
+                                        reason="restore the loader from the backup taken before the control mark",
+                                        verify="the phone boots the stock menu again", apply=True)
+        print(("ok   " if result.allowed else "FAIL ") + result.message)
+        if not result.allowed:
+            return 1
+        print(f"restored: {loader}  sha256 {result.written_sha[:16]}")
         return 0
 
     if not args.control_mark or not args.control_mark.is_file():
         print("error: --apply needs --control-mark pointing at an existing .efi", file=sys.stderr)
         return 2
-    if not backup.is_file():
-        shutil.copy2(loader, backup)
-        if digest(backup) != digest(loader):
-            print("error: the backup does not match the loader it copied", file=sys.stderr)
-            return 1
-        print(f"backed up: {backup}  sha256 {digest(backup)[:16]}")
-
-    wanted = digest(args.control_mark)
-    shutil.copy2(args.control_mark, loader)
-    if digest(loader) != wanted:
-        print("error: the installed file does not match the control mark", file=sys.stderr)
+    if args.backup_dir is None:
+        print("error: --apply needs --backup-dir outside the volume", file=sys.stderr)
         return 1
-    print(f"installed: {loader}  sha256 {wanted[:16]}")
+
+    # One object, one decision: the loader is a protected boot-chain file, so its backup lives outside the volume and the gate checks that the
+    # backup is a copy of the very object being replaced.
+    result = gate().write_protected(loader, args.control_mark, backup_dir=args.backup_dir,
+                                    reason=args.reason, verify=args.verify, apply=True)
+    print(("ok   " if result.allowed else "FAIL ") + result.message)
+    if not result.allowed:
+        return 1
+    print(f"installed: {loader}  sha256 {result.written_sha[:16]}")
     print("boot the phone: two bars near the top mean the panel takes our writes; power-cycle afterwards, the")
     print("control mark holds the screen on purpose. Restore with --restore.")
     return 0

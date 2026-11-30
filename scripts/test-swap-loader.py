@@ -45,18 +45,40 @@ class SwapLoaderTests(unittest.TestCase):
         self.assertEqual(self.loader.read_bytes(), self.loader_bytes)
 
     def test_install_backs_up_the_loader_and_installs_the_mark(self):
-        self.assertEqual(self.run_script("--control-mark", str(self.mark), "--apply"), 0)
-        backup = self.volume / "EFI" / "BOOT" / "BOOTAA64.EFI.before-control-mark"
-        self.assertEqual(backup.read_bytes(), self.loader_bytes)
+        """P0-B: the replacement is authorised, backed up outside the volume, and written in that order."""
+        backups = Path(self.temporary.name) / "backups"
+        self.assertEqual(self.run_script("--control-mark", str(self.mark), "--apply", "--backup-dir", str(backups)), 0)
+        kept = list(backups.glob("BOOTAA64.EFI.*.before"))
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0].read_bytes(), self.loader_bytes, "the backup must be the object being replaced")
         self.assertEqual(self.loader.read_bytes(), self.mark_bytes)
+        self.assertFalse((self.volume / "EFI" / "BOOT" / "BOOTAA64.EFI.before-control-mark").exists(),
+                         "the backup must not live on the volume it protects")
 
     def test_restore_puts_the_loader_back(self):
-        self.assertEqual(self.run_script("--control-mark", str(self.mark), "--apply"), 0)
-        self.assertEqual(self.run_script("--restore"), 0)
+        backups = Path(self.temporary.name) / "backups"
+        self.assertEqual(self.run_script("--control-mark", str(self.mark), "--apply", "--backup-dir", str(backups)), 0)
+        self.assertEqual(self.run_script("--restore", "--backup-dir", str(backups)), 0)
         self.assertEqual(self.loader.read_bytes(), self.loader_bytes)
 
     def test_restore_without_a_backup_is_refused(self):
         self.assertEqual(self.run_script("--restore"), 1)
+
+    def test_apply_without_a_backup_directory_is_refused(self):
+        self.assertEqual(self.run_script("--control-mark", str(self.mark), "--apply"), 1)
+        self.assertEqual(self.loader.read_bytes(), self.loader_bytes, "nothing may be written without a backup")
+
+    def test_a_backup_that_is_not_the_loader_is_refused(self):
+        """A file that exists but is not a copy of the object must not authorise the replacement."""
+        backups = Path(self.temporary.name) / "backups"
+        backups.mkdir()
+        wrong = backups / "BOOTAA64.EFI.000000000000.before"
+        wrong.write_bytes(b"something else")
+        gate = self.module.gate()
+        decision = gate.authorise(self.loader, replace=True, backup=wrong, backup_matches=self.loader,
+                                  reason="test", verify="test")
+        self.assertFalse(decision.allowed)
+        self.assertIn("not a copy of it", decision.message)
 
     def test_apply_without_a_mark_is_refused(self):
         self.assertEqual(self.run_script("--apply"), 2)
@@ -64,12 +86,19 @@ class SwapLoaderTests(unittest.TestCase):
     def test_missing_volume_is_refused(self):
         self.assertEqual(self.module.main(["--efiesp", str(Path(self.temporary.name) / "absent"), "--show"]), 2)
 
-    def test_the_backup_is_not_overwritten_on_a_second_install(self):
-        self.assertEqual(self.run_script("--control-mark", str(self.mark), "--apply"), 0)
-        first = hashlib.sha256((self.volume / "EFI" / "BOOT" / "BOOTAA64.EFI.before-control-mark").read_bytes()).hexdigest()
-        self.assertEqual(self.run_script("--control-mark", str(self.mark), "--apply"), 0)
-        second = hashlib.sha256((self.volume / "EFI" / "BOOT" / "BOOTAA64.EFI.before-control-mark").read_bytes()).hexdigest()
-        self.assertEqual(first, second, "the backup must stay the original loader")
+    def test_a_second_install_keeps_the_original_loader_recoverable(self):
+        """P0-C: backups are hash-named, so a second run cannot overwrite the first one's recovery file."""
+        backups = Path(self.temporary.name) / "backups"
+        self.assertEqual(self.run_script("--control-mark", str(self.mark), "--apply", "--backup-dir", str(backups)), 0)
+        first = sorted(backups.glob("BOOTAA64.EFI.*.before"))
+        self.assertEqual(len(first), 1)
+        original_sha = hashlib.sha256(self.loader_bytes).hexdigest()
+        self.assertEqual(hashlib.sha256(first[0].read_bytes()).hexdigest(), original_sha)
+        self.assertEqual(self.run_script("--control-mark", str(self.mark), "--apply", "--backup-dir", str(backups)), 0)
+        after = sorted(backups.glob("BOOTAA64.EFI.*.before"))
+        self.assertGreaterEqual(len(after), 1, "the first backup must still be there")
+        hashes = {hashlib.sha256(path.read_bytes()).hexdigest() for path in after}
+        self.assertIn(original_sha, hashes, "a recovery file for the original loader must survive the second run")
 
 
 if __name__ == "__main__":
