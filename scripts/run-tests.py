@@ -31,6 +31,7 @@ SELF_CONTAINED = (
     "test-entry-beacon.py",
     "test-xnu-beacon-workflow.py",
     "test-beacon-macho.py",
+    "test-qemu-beacon-check.py",
     "test-protected-writers.py",
     "test-early-marker.py",
     "test-early-map-arithmetic.py",

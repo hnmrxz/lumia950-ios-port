@@ -102,6 +102,7 @@ EXEMPT = {
     "test-probe-qemu.py": "QEMU fixture",
     "test-xnu-entry-adt.py": "QEMU fixture",
     "build-probe.sh": "builds a QEMU ESP under out/, never a phone volume",
+    "qemu-beacon-check.py": "writes only into a copy of the ESP under --output, and refuses a copy outside it",
     "build-payload.sh": "builds the loader into out/",
 }
 

@@ -83,6 +83,10 @@ def main(argv: list[str] | None = None) -> int:
     if esp.exists():
         shutil.rmtree(esp)
     shutil.copytree(args.esp, esp)
+    if not esp.resolve().is_relative_to(args.output.resolve()):
+        print(f"error: the ESP copy {esp} is not under {args.output}; refusing to write into a tree that may be a volume",
+              file=sys.stderr)
+        return 2
     payload = esp / "EFI/UniXNU/Payloads/kernel.macho"
     payload.write_bytes(image)
     (args.output / "kernel.sha256").write_text(f"{digest}  {args.kernel.name}\n", encoding="utf-8")
