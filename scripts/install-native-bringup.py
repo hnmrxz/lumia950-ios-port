@@ -168,13 +168,16 @@ def backup_root_ok(backup_root, whole):
     volume, and then the "verified backup" dies with the thing it exists to restore -- the same defect the boot-chain gate
     refuses for a single object. So the resolved paths must not nest, and the host-specific separation still has to hold.
     """
+    raw_backup = backup_root
+    raw_phone = PHONE
     backup_root = Path(backup_root)
     phone = Path(PHONE)
     if HOST == "windows":
         # A path without a drive cannot be shown to be a different volume, so it is refused
-        # rather than guessed at.
-        backup_drive = (backup_root.drive or "").casefold()
-        phone_drive = (phone.drive or "").casefold()
+        # rather than guessed at. The drive is read from the caller's path object: a PureWindowsPath keeps its drive on a POSIX host,
+        # while Path() would drop it and make every Windows answer "no drive".
+        backup_drive = (getattr(raw_backup, "drive", "") or "").casefold()
+        phone_drive = (getattr(raw_phone, "drive", "") or "").casefold()
         if not (backup_drive and phone_drive and backup_drive != phone_drive):
             return False
     else:
