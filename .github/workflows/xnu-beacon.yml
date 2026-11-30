@@ -84,8 +84,13 @@ jobs:
 
           tree="$UNIXNU_OUT/lumia950/tree"
           echo "UNIXNU_TREE=$tree" >> "$GITHUB_ENV"
-          git -C "$tree/osfmk" rev-parse HEAD 2>/dev/null || true
-          sha256sum "$tree/osfmk/arm64/start.s" | tee "$GITHUB_WORKSPACE/start-before.sha256"
+          # the fetch lays the source down in the tree and the first build prepares a work copy under .cache/xnu-work, so the path of the
+          # start.s that will be compiled is discovered rather than assumed
+          start=$(find "$tree" -path '*/osfmk/arm64/start.s' -print -quit)
+          [ -n "$start" ] || { echo "::error::no osfmk/arm64/start.s under $tree"; exit 1; }
+          echo "START_S=$start" >> "$GITHUB_ENV"
+          echo "the source to be compiled: $start"
+          sha256sum "$start" | tee "$GITHUB_WORKSPACE/start-before.sha256"
 
       - name: Install upstream's pthread builder
         run: |
@@ -128,15 +133,19 @@ jobs:
             *)    flags="" ;;
           esac
           if [ -n "$flags" ]; then
+            # the injector walks the tree, so every start.s the build could compile is patched and checked
             python3 "$GITHUB_WORKSPACE/ci/entry-beacon.py" --root "$tree" $flags --apply
             python3 "$GITHUB_WORKSPACE/ci/entry-beacon.py" --root "$tree" $flags --check
             echo "the injected entry:"
-            grep -n -A14 'LUMIA_ENTRY_BEACON' "$tree/osfmk/arm64/start.s" | head -80
+            grep -rn -A14 'LUMIA_ENTRY_BEACON' "$tree" --include=start.s | head -100
           else
             echo "no beacons requested; the tree is untouched"
           fi
-          sha256sum "$tree/osfmk/arm64/start.s" | tee "$GITHUB_WORKSPACE/start-after.sha256"
-          cp "$tree/osfmk/arm64/start.s" "$GITHUB_WORKSPACE/start-after.s"
+          start=$(find "$tree" -path '*/osfmk/arm64/start.s' -print -quit)
+          [ -n "$start" ] || { echo "::error::no osfmk/arm64/start.s to record"; exit 1; }
+          sha256sum "$start" | tee "$GITHUB_WORKSPACE/start-after.sha256"
+          cp "$start" "$GITHUB_WORKSPACE/start-after.s"
+          echo "START_S=$start" >> "$GITHUB_ENV"
 
       - name: Compile and link the kernel
         run: |
@@ -153,6 +162,10 @@ jobs:
           sha256sum "$image" | tee "$GITHUB_WORKSPACE/kernel.sha256"
           cp "$image" "$GITHUB_WORKSPACE/mach.development.bcm2837.unstripped"
           stat -f '%z bytes' "$image"
+          # and the source that produced it is the one that was injected, not a re-fetched copy
+          if [ -n "$START_S" ] && [ -f "$START_S" ]; then
+            sha256sum "$START_S" | tee "$GITHUB_WORKSPACE/start-compiled.sha256"
+          fi
 
       - name: Disassemble the linked image and keep the version that made it
         run: |
@@ -188,6 +201,7 @@ jobs:
             host-arch.txt
             start-before.sha256
             start-after.sha256
+            start-compiled.sha256
             start-after.s
             beacon-macho.json
             beacon-macho.txt
