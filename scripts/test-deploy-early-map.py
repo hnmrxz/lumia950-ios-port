@@ -12,6 +12,7 @@ import hashlib
 import importlib.util
 import sys
 import tempfile
+import pathlib
 import unittest
 from pathlib import Path
 
@@ -194,6 +195,14 @@ class DeployEarlyMapTests(unittest.TestCase):
     def test_no_adt_and_adt_together_are_refused(self):
         code = self.run_deploy("--apply", "--backup-dir", str(self.backups), "--no-adt", "--adt", str(self.new_adt))
         self.assertEqual(code, 2)
+
+    def test_a_bare_drive_letter_becomes_a_volume_root(self):
+        root = self.module.volume_root(pathlib.PureWindowsPath("H:"))
+        self.assertTrue(str(root).endswith("\\"), f"a bare drive must end at its root, got {root}")
+        joined = root / "EFI/UniXNU/Payloads/kernel.macho"
+        self.assertEqual(joined.drive, "H:", f"the join must stay on the drive, got {joined}")
+        self.assertTrue(str(joined).startswith("H:\\"), f"got {joined}")
+        self.assertEqual(str(self.module.volume_root(pathlib.PureWindowsPath("D:\\backups"))), "D:\\backups")
 
 
 if __name__ == "__main__":

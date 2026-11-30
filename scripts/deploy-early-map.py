@@ -94,6 +94,21 @@ def verify_backup(original: Path, backup: Path) -> tuple[bool, str]:
     return True, f"backup {backup} matches {original} sha256 {digest(backup)}"
 
 
+def volume_root(value: Path) -> Path:
+    """A mounted volume root as a real path.
+
+    `Path("H:")` is a drive-relative path on Windows, so joining it to "EFI/UniXNU/..." produces "H:EFI/...", which resolves against whatever the
+    current directory on that drive happens to be. The gate hashes one spelling and the filesystem answers for another, and the deployment is refused
+    as "changed after the decision". A bare drive is turned into its root; anything else is left alone.
+    """
+    text = str(value)
+    if len(text) == 2 and text[1] == ":":          # "H:"
+        return Path(text + "\\")
+    if text.endswith(":\\") or text.endswith(":/"):
+        return Path(text)
+    return Path(value)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--efiesp", required=True, type=Path, help="the EFIESP volume root (holds the configuration)")
@@ -107,6 +122,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--backup-dir", type=Path, default=None, help="outside the phone; required with --apply")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args(argv)
+    args.efiesp = volume_root(args.efiesp)
+    args.mainos = volume_root(args.mainos)
 
     if not args.kernel.is_file():
         print(f"error: {args.kernel} does not exist", file=sys.stderr)
