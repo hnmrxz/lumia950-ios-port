@@ -306,8 +306,10 @@ def _failed(reason: str, destination: Path, backup: Path | None, previous_sha: s
         message = f"FAILED: {reason}; {detail}"
         return WriteResult(False, message, destination, backup=backup, written_sha=written_sha,
                            previous_sha=previous_sha, restored=True)
-    message = (f"FAILED: {reason}; RESTORE FAILED: {detail}; backup={backup}; target={destination}; "
-               f"previous sha256 {previous_sha}; the volume is holding an object this run did not verify")
+    where = f"backup={backup}; target={destination}"
+    if previous_sha is not None:
+        where += f"; previous sha256 {previous_sha}"
+    message = (f"FAILED: {reason}; RESTORE FAILED: {detail}; {where}; the volume is holding an object this run did not verify")
     return WriteResult(False, message, destination, backup=backup, written_sha=written_sha, previous_sha=previous_sha,
                        restored=False, restore_error=detail)
 
@@ -388,10 +390,10 @@ def write_protected(destination: Path, source: Path, *, backup_dir: Path | None,
         previous_sha = None
         backup_reused = False
         if present:
-            previous_sha = digest(destination)
             if not destination.is_file():
                 return WriteResult(False, f"refused: {destination} is not a regular file; it cannot be backed up or written",
                                    destination)
+            previous_sha = digest(destination)
             backup_dir = Path(backup_dir)
             try:
                 backup_dir.mkdir(parents=True, exist_ok=True)

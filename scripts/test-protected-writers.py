@@ -447,6 +447,15 @@ class ProtectedWriterTests(unittest.TestCase):
                          "each write keeps the object it replaced")
 
     # ------------------------------------------------------------------------------------------------ the repository-wide audit
+    def test_a_target_that_is_not_a_regular_file_is_refused(self):
+        self.kernel.unlink()
+        self.kernel.mkdir()
+        result = self.write()
+        self.assertFalse(result.allowed)
+        self.assertIn("not a regular file", result.message)
+        self.assertTrue(self.kernel.is_dir(), "the object is left exactly as it was found")
+        self.kernel.rmdir()
+
     def test_the_repository_audit_catches_an_ungated_writer(self):
         """A script that writes a protected path without the gate must be reported, and the audit must pass the tree as it stands."""
         audit = load("check_protected_writers", "check-protected-writers.py")
