@@ -692,6 +692,14 @@
       "video": "base 0x00400000, stride 4320, 1080x1920x32 -- the geometry the marker was built for",
       "boot_services": "exited by the loader before the jump"
     },
-    "next": "Boot past the timer and photograph what the panel shows afterwards; the marker's red rows, the post-VM console line, or a black screen are three different answers."
+    "next": "Boot past the timer and photograph what the panel shows afterwards; the marker's red rows, the post-VM console line, or a black screen are three different answers.",
+    "owner_report": "The countdown had completed; the menu stays displayed and the loader's log lines are drawn over it. So the loader reached boot-services exit and made the jump, and the panel afterwards is still the loader's frame.",
+    "what_it_means": [
+      "The jump happened: the loader's own last line is 'inputs validated; exiting boot services', and those lines appear after the countdown.",
+      "The panel did not change afterwards, so XNU produced no visible output. Either it did not reach arm_init, or it reached it and the marker refused the branch -- a refusal draws nothing by design.",
+      "A refusal is the likelier of the two if the tables are not shaped as the emulator's: the marker only draws once it has a leaf that covers the band, and it never splits a block.",
+      "Nothing in this frame separates those two cases, and neither is handset evidence of BSD initialisation."
+    ],
+    "discriminator": "If the menu still answers a keypress, the loader is alive and the jump did not take. If the panel ignores every key, control left the loader and the kernel is hung or looping with nothing on screen."
   }
 }
