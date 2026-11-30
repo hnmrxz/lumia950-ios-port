@@ -1,17 +1,31 @@
 #!/usr/bin/env python3
-"""P0-B tests: one protected object, one backup, one decision -- and a rollback when the write does not land.
+"""P0-B/C/D tests: one protected object, one external backup, one decision bound to that object -- and a rollback when the write
+does not land.
 
-Every case runs against temporary volumes; nothing here touches a real one.
+Every case runs against temporary volumes; nothing here touches a real one. The suites are separated by the question they answer:
+
+  * B -- what happens when the write fails: an exception, a partial write, a restore that itself fails, a restore that lands the wrong
+    bytes, and a create that must not leave an unverified object behind;
+  * C -- how the backup is proved to be outside the volume: two mounts, a symlink into the volume, a destination on another volume,
+    and no proof at all;
+  * D -- how the decision is bound to the object: a hash-named backup is verified rather than overwritten, a changed object is refused,
+    a decision for one object cannot authorise another, and two writers cannot interleave on one target.
 """
 
 from __future__ import annotations
 
 import hashlib
 import importlib.util
+import os
+import shutil
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -24,6 +38,10 @@ def load(name: str, filename: str):
     return module
 
 
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
 class ProtectedWriterTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -31,9 +49,10 @@ class ProtectedWriterTests(unittest.TestCase):
 
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
         base = Path(self.temporary.name)
-        self.volume = base / "MainOS"
-        self.payloads = self.volume / "EFI" / "UniXNU" / "Payloads"
+        self.mainos = base / "MainOS"
+        self.payloads = self.mainos / "EFI" / "UniXNU" / "Payloads"
         self.payloads.mkdir(parents=True)
         self.kernel = self.payloads / "kernel.macho"
         self.kernel.write_bytes(b"the kernel that is there")
@@ -42,21 +61,20 @@ class ProtectedWriterTests(unittest.TestCase):
         self.new.write_bytes(b"the new kernel")
         self.backups = base / "backups"
 
-    def tearDown(self):
-        self.temporary.cleanup()
-
     def write(self, **kwargs):
-        arguments = {"backup_dir": self.backups, "reason": "test", "verify": "test"}
+        arguments = {"backup_dir": self.backups, "reason": "test", "verify": "test", "volume_root": self.mainos}
         arguments.update(kwargs)
         return self.gate.write_protected(self.kernel, self.new, **arguments)
 
+    # -------------------------------------------------------------------------------------------------------------- the happy path
     def test_a_protected_write_backs_up_asks_the_gate_and_verifies(self):
         result = self.write()
         self.assertTrue(result.allowed, result.message)
         self.assertEqual(self.kernel.read_bytes(), b"the new kernel")
         self.assertTrue(result.backup.is_file())
         self.assertEqual(result.backup.read_bytes(), b"the kernel that is there")
-        self.assertEqual(result.written_sha, hashlib.sha256(b"the new kernel").hexdigest())
+        self.assertEqual(result.written_sha, sha(b"the new kernel"))
+        self.assertIn("outside the volume", result.proof)
 
     def test_a_missing_backup_directory_is_refused(self):
         result = self.write(backup_dir=None)
@@ -84,7 +102,7 @@ class ProtectedWriterTests(unittest.TestCase):
     def test_two_objects_need_two_decisions(self):
         """A decision recorded for the kernel must not carry over to the configuration: the gate is asked per destination."""
         second = self.payloads / "unixnu.toml"
-        second.write_bytes(b"args = \"-v\"")
+        second.write_bytes(b'[boot]\ndefault = "exit"\n')
         kernel_backup = self.backups / "kernel.before"
         self.backups.mkdir(parents=True)
         kernel_backup.write_bytes(self.kernel.read_bytes())
@@ -111,6 +129,7 @@ class ProtectedWriterTests(unittest.TestCase):
         self.assertTrue(result.allowed, result.message)
         self.assertEqual(self.kernel.read_bytes(), b"the kernel that is there")
         self.assertFalse(self.backups.exists())
+        self.assertIn("dry run", result.message)
 
     def test_each_write_gets_its_own_hash_named_backup(self):
         first = self.write()
@@ -122,6 +141,312 @@ class ProtectedWriterTests(unittest.TestCase):
         self.assertEqual(len(names), 2, "the first backup must survive the second write")
         self.assertNotEqual(first.backup.name, second.backup.name)
 
+    # ---------------------------------------------------------------------------------- B: the write fails, in each way it can
+    def test_a_writer_that_raises_before_writing_restores_the_previous_object(self):
+        def raising_writer(source, destination):
+            raise OSError(28, "No space left on device")
+
+        result = self.write(writer=raising_writer)
+        self.assertFalse(result.allowed)
+        self.assertIn("No space left on device", result.message)
+        self.assertIn("raised", result.message)
+        self.assertTrue(result.restored, "an exception before any byte landed still has to leave the old object")
+        self.assertEqual(self.kernel.read_bytes(), b"the kernel that is there")
+        self.assertEqual(result.previous_sha, sha(b"the kernel that is there"))
+
+    def test_a_partial_write_that_then_raises_is_restored(self):
+        """The case that matters on a FAT volume: some bytes land, then the write fails."""
+        def partial_writer(source, destination):
+            with open(destination, "wb") as handle:
+                handle.write(b"the new")
+                handle.flush()
+            raise OSError(5, "Input/output error")
+
+        result = self.write(writer=partial_writer)
+        self.assertFalse(result.allowed)
+        self.assertTrue(result.restored)
+        self.assertEqual(self.kernel.read_bytes(), b"the kernel that is there")
+        self.assertIn(str(result.backup), result.message, "the report names the recovery file it used")
+
+    def test_a_partial_write_without_an_exception_is_restored(self):
+        """A short write that returns normally is caught by the hash, not by the exception handler."""
+        def short_writer(source, destination):
+            Path(destination).write_bytes(Path(source).read_bytes()[:4])
+
+        result = self.write(writer=short_writer)
+        self.assertFalse(result.allowed)
+        self.assertIn("hashed", result.message)
+        self.assertTrue(result.restored)
+        self.assertEqual(self.kernel.read_bytes(), b"the kernel that is there")
+
+    def test_a_restore_that_raises_reports_restore_failed_with_both_paths(self):
+        """The rollback itself can fail; the report then has to say so, and say where the recovery file is."""
+        def corrupting_writer(source, destination):
+            Path(destination).write_bytes(b"half written")
+
+        real_copy2 = shutil.copy2
+
+        def failing_restore(source, destination, *args, **kwargs):
+            if Path(destination) == self.kernel:
+                raise OSError(13, "Permission denied")
+            return real_copy2(source, destination, *args, **kwargs)
+
+        with mock.patch.object(self.gate.shutil, "copy2", failing_restore):
+            result = self.write(writer=corrupting_writer)
+
+        self.assertFalse(result.allowed)
+        self.assertFalse(result.restored)
+        self.assertIn("RESTORE FAILED", result.message)
+        self.assertIn("Permission denied", result.message, "the error that stopped the restore")
+        self.assertIn(str(result.backup), result.message, "the backup path")
+        self.assertIn(str(self.kernel), result.message, "the target path")
+        self.assertIsNotNone(result.restore_error)
+        self.assertEqual(self.kernel.read_bytes(), b"half written",
+                         "the report must not pretend the object is back when it is not")
+
+    def test_a_restore_that_lands_the_wrong_bytes_reports_restore_failed(self):
+        def corrupting_writer(source, destination):
+            Path(destination).write_bytes(b"half written")
+
+        real_copy2 = shutil.copy2
+
+        def wrong_bytes(source, destination, *args, **kwargs):
+            if Path(destination) == self.kernel:
+                Path(destination).write_bytes(b"not the backup's bytes")
+                return destination
+            return real_copy2(source, destination, *args, **kwargs)
+
+        with mock.patch.object(self.gate.shutil, "copy2", wrong_bytes):
+            result = self.write(writer=corrupting_writer)
+
+        self.assertFalse(result.allowed)
+        self.assertFalse(result.restored)
+        self.assertIn("RESTORE FAILED", result.message)
+        self.assertIn("after the restore", result.message, "the hash check after the rollback is what failed")
+        self.assertIn(str(result.backup), result.message)
+
+    def test_a_failed_create_leaves_nothing_behind(self):
+        """A target that did not exist: a failed write must not leave an unverified protected object in its place."""
+        fresh = self.payloads / "kernel.macho.adt"
+        self.assertFalse(fresh.exists())
+
+        def raising_writer(source, destination):
+            Path(destination).write_bytes(b"a fragment")
+            raise OSError(5, "Input/output error")
+
+        result = self.gate.write_protected(fresh, self.new, backup_dir=self.backups, reason="test", verify="test",
+                                           volume_root=self.mainos, writer=raising_writer)
+        self.assertFalse(result.allowed)
+        self.assertTrue(result.restored, "removing the fragment is the rollback for a create")
+        self.assertFalse(fresh.exists(), "nothing may be left at a protected path this run did not verify")
+        self.assertIn("nothing unverified is left", result.message)
+        self.assertIsNone(result.backup, "a create has nothing to back up")
+
+    def test_a_create_whose_fragment_cannot_be_removed_reports_restore_failed(self):
+        """The entry point only ever writes files, so a directory at the target is a stand-in for an undeletable fragment."""
+        fresh = self.payloads / "kernel.macho.trustcache"
+        self.assertFalse(fresh.exists())
+
+        def directory_writer(source, destination):
+            Path(destination).mkdir()
+            raise OSError(5, "Input/output error")
+
+        result = self.gate.write_protected(fresh, self.new, backup_dir=self.backups, reason="test", verify="test",
+                                           volume_root=self.mainos, writer=directory_writer)
+        self.assertFalse(result.allowed)
+        self.assertFalse(result.restored)
+        self.assertIn("RESTORE FAILED", result.message)
+        self.assertIn(str(fresh), result.message)
+        self.assertTrue(fresh.exists(), "the report has to be about the object that really is there")
+        fresh.rmdir()
+
+    # ------------------------------------------------------------------------- C: the backup has to be provably outside the volume
+    def test_a_backup_inside_the_mainos_volume_is_refused(self):
+        result = self.write(backup_dir=self.payloads / "backups")
+        self.assertFalse(result.allowed)
+        self.assertIn("inside the target volume", result.message)
+        self.assertEqual(self.kernel.read_bytes(), b"the kernel that is there")
+        self.assertFalse((self.payloads / "backups").exists(), "nothing may be created inside the volume either")
+
+    def test_a_backup_inside_the_efiesp_volume_is_refused(self):
+        efiesp = Path(self.temporary.name) / "EFIESP"
+        (efiesp / "EFI" / "BOOT").mkdir(parents=True)
+        loader = efiesp / "EFI" / "BOOT" / "BOOTAA64.EFI"
+        loader.write_bytes(b"the loader that is there")
+        result = self.gate.write_protected(loader, self.new, backup_dir=efiesp / "EFI" / "backups",
+                                           reason="test", verify="test", volume_root=efiesp)
+        self.assertFalse(result.allowed)
+        self.assertIn("inside the target volume", result.message)
+        self.assertEqual(loader.read_bytes(), b"the loader that is there")
+
+    def test_a_backup_reached_through_a_symlink_into_the_volume_is_refused(self):
+        """A link is not a different volume, and resolving it is the only way to know."""
+        outside = Path(self.temporary.name) / "elsewhere"
+        outside.mkdir()
+        link = outside / "backups"
+        if not self._link(link, self.mainos):
+            self.skipTest("this host cannot create a directory symlink or junction")
+        result = self.write(backup_dir=link)
+        self.assertFalse(result.allowed)
+        self.assertIn("inside the target volume", result.message)
+        self.assertEqual(self.kernel.read_bytes(), b"the kernel that is there")
+
+    def test_a_destination_that_is_not_on_the_given_volume_is_refused(self):
+        result = self.write(volume_root=Path(self.temporary.name) / "EFIESP")
+        self.assertFalse(result.allowed)
+        self.assertIn("is not on the volume", result.message)
+
+    def test_a_replacement_with_no_way_to_prove_the_backup_is_external_is_refused(self):
+        result = self.write(volume_root=None)
+        self.assertFalse(result.allowed)
+        self.assertIn("cannot prove", result.message)
+        self.assertEqual(self.kernel.read_bytes(), b"the kernel that is there")
+
+    def test_two_volume_identities_are_an_acceptable_proof(self):
+        result = self.write(volume_root=None, volume_identity="volume-A", backup_identity="volume-B")
+        self.assertTrue(result.allowed, result.message)
+        self.assertIn("backup volume volume-B", result.proof)
+
+    def test_the_volume_is_proved_again_before_the_write(self):
+        """A mount can move between the first proof and the write, so the proof is repeated while the lock is held."""
+        real = self.gate.prove_backup_is_external
+        calls = []
+
+        def moving_volume(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                return real(*args, **kwargs)
+            return False, "refused: the backup directory is now inside the target volume"
+
+        with mock.patch.object(self.gate, "prove_backup_is_external", moving_volume):
+            result = self.write()
+        self.assertFalse(result.allowed)
+        self.assertIn("now inside the target volume", result.message)
+        self.assertEqual(self.kernel.read_bytes(), b"the kernel that is there")
+        self.assertEqual(len(calls), 2, "the proof has to be made twice: once to plan, once to write")
+
+    def test_equal_or_half_identities_are_refused(self):
+        same = self.write(volume_root=None, volume_identity="volume-A", backup_identity="VOLUME-A")
+        self.assertFalse(same.allowed)
+        self.assertIn("is the target volume", same.message)
+        half = self.write(volume_root=None, volume_identity="volume-A")
+        self.assertFalse(half.allowed)
+        self.assertIn("pass both", half.message)
+
+    def _link(self, link: Path, target: Path) -> bool:
+        try:
+            link.symlink_to(target, target_is_directory=True)
+            return True
+        except (OSError, NotImplementedError):
+            pass
+        if os.name == "nt":
+            result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                                    capture_output=True, text=True, errors="replace")
+            return result.returncode == 0
+        return False
+
+    # --------------------------------------------------------------------- D: the decision is bound to the object, one at a time
+    def test_an_existing_hash_named_backup_is_verified_and_reused(self):
+        """Re-running a deployment must not overwrite the recovery file the first run left."""
+        first = self.write()
+        self.assertTrue(first.allowed, first.message)
+        self.assertFalse(first.backup_reused)
+        kept = first.backup.read_bytes()
+        self.new.write_bytes(b"a third kernel")
+        # put the object back the way it was, so the same hash-named backup is the right one again
+        self.kernel.write_bytes(b"the kernel that is there")
+        second = self.write()
+        self.assertTrue(second.allowed, second.message)
+        self.assertTrue(second.backup_reused, "the existing backup has to be reused, not replaced")
+        self.assertEqual(second.backup, first.backup)
+        self.assertEqual(second.backup.read_bytes(), kept)
+        self.assertEqual(len(list(self.backups.glob("kernel.macho.*.before"))), 1)
+
+    def test_an_existing_hash_named_backup_with_other_content_is_refused(self):
+        """A file whose name claims a hash it does not have is not recovery material."""
+        self.backups.mkdir()
+        wrong = self.backups / f"kernel.macho.{sha(b'the kernel that is there')[:12]}.before"
+        wrong.write_bytes(b"something else entirely")
+        result = self.write()
+        self.assertFalse(result.allowed)
+        self.assertIn("refusing to overwrite recovery material", result.message)
+        self.assertEqual(wrong.read_bytes(), b"something else entirely", "the file is left exactly as it was")
+        self.assertEqual(self.kernel.read_bytes(), b"the kernel that is there")
+
+    def test_a_decision_is_bound_to_the_object_not_to_the_path(self):
+        before = sha(self.kernel.read_bytes())
+        self.kernel.write_bytes(b"someone replaced the kernel")
+        decision = self.gate.authorise(self.kernel, replace=True, backup=self.new, backup_matches=self.kernel,
+                                       reason="test", verify="test", expect_sha=before)
+        self.assertFalse(decision.allowed)
+        self.assertIn("covers an object, not a path", decision.message)
+
+    def test_a_decision_for_an_object_that_is_gone_is_refused(self):
+        decision = self.gate.authorise(self.payloads / "absent.macho", replace=True, backup=self.new,
+                                       reason="test", verify="test", expect_sha=sha(b"gone"))
+        self.assertFalse(decision.allowed)
+        self.assertIn("is not there any more", decision.message)
+
+    def test_an_object_that_changes_after_the_decision_is_refused(self):
+        """The last check before the write: the bytes must still be the ones the decision covers."""
+        real_authorise = self.gate.authorise
+
+        def authorise_then_swap(*args, **kwargs):
+            decision = real_authorise(*args, **kwargs)
+            Path(args[0]).write_bytes(b"swapped while the decision was being made")
+            return decision
+
+        with mock.patch.object(self.gate, "authorise", authorise_then_swap):
+            result = self.write()
+        self.assertFalse(result.allowed)
+        self.assertIn("changed after the decision was made", result.message)
+        self.assertEqual(self.kernel.read_bytes(), b"swapped while the decision was being made",
+                         "nothing was written over the object this run did not decide about")
+
+    def test_an_unconfirmable_state_is_refused(self):
+        self.kernel.unlink()
+        contradictory = self.gate.write_protected(self.kernel, self.new, backup_dir=self.backups, reason="test",
+                                                  verify="test", volume_root=self.mainos, exists=True)
+        self.assertFalse(contradictory.allowed)
+        self.assertIn("cannot confirm the state", contradictory.message)
+        self.assertFalse(self.kernel.exists(), "and it must not create the object it was told already existed")
+
+    def test_two_writers_on_one_target_do_not_interleave(self):
+        """One mutex per target: the second write starts only after the first one has finished and released."""
+        events = []
+        lock = threading.Lock()
+        barrier = threading.Barrier(2)
+
+        def writer(name):
+            def write(source, destination):
+                with lock:
+                    events.append(f"enter {name}")
+                time.sleep(0.05)
+                shutil.copy2(source, destination)
+                with lock:
+                    events.append(f"leave {name}")
+            return write
+
+        results = {}
+
+        def run(name):
+            barrier.wait()
+            results[name] = self.write(writer=writer(name))
+
+        threads = [threading.Thread(target=run, args=(name,)) for name in ("first", "second")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual(len(results), 2, "both writes must finish")
+        self.assertTrue(all(result.allowed for result in results.values()),
+                        {name: result.message for name, result in results.items()})
+        self.assertEqual(events[1], events[0].replace("enter", "leave"),
+                         f"the two writes interleaved: {events}")
+        self.assertEqual(len(list(self.backups.glob("kernel.macho.*.before"))), 2,
+                         "each write keeps the object it replaced")
+
+    # ------------------------------------------------------------------------------------------------ the repository-wide audit
     def test_the_repository_audit_catches_an_ungated_writer(self):
         """A script that writes a protected path without the gate must be reported, and the audit must pass the tree as it stands."""
         audit = load("check_protected_writers", "check-protected-writers.py")
@@ -136,6 +461,29 @@ class ProtectedWriterTests(unittest.TestCase):
         finally:
             synthetic.unlink()
         self.assertEqual(audit.main([]), 0, "and the tree must pass again once it is gone")
+
+    def test_the_repository_audit_reads_shell_and_rename_writers(self):
+        """Beyond scripts/*.py: a shell copy and a rename-based replacement are writes too."""
+        audit = load("check_protected_writers_shell", "check-protected-writers.py")
+        for name, body in (("zz-synthetic-shell-writer.sh", "cp new.efi \"$1/EFI/UniXNU/UniXNU.efi\"\n"),
+                           ("zz-synthetic-rename-writer.py",
+                            "import os\nos.replace('a', 'EFI/BOOT/BOOTAA64.EFI')\n")):
+            synthetic = ROOT / "scripts" / name
+            synthetic.write_text(body, encoding="utf-8")
+            try:
+                self.assertEqual(audit.main([]), 1, f"{name} writes a protected path and must fail the audit")
+            finally:
+                synthetic.unlink()
+        self.assertEqual(audit.main([]), 0)
+
+
+    def test_naming_the_gate_is_not_asking_it(self):
+        """A comment that quotes the gate's path must not make a workflow or a shell script look gated."""
+        audit = load("check_protected_writers_naming", "check-protected-writers.py")
+        self.assertFalse(audit.gated(Path("build.yml"), "# see scripts/boot-chain-io.py for the rule\n"))
+        self.assertFalse(audit.gated(Path("copy.sh"), "python3 scripts/boot-chain-io.py $1\n"))
+        self.assertTrue(audit.gated(Path("writer.py"),
+                                    'GATE = _gate()  # scripts/boot-chain-io.py\nGATE.authorise(p, replace=True)\n'))
 
 
 if __name__ == "__main__":

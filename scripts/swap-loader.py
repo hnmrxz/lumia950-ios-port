@@ -91,7 +91,8 @@ def main(argv: list[str] | None = None) -> int:
         source = candidates[-1]
         result = gate().write_protected(loader, source, backup_dir=Path(args.backup_dir) / "restore",
                                         reason="restore the loader from the backup taken before the control mark",
-                                        verify="the phone boots the stock menu again", apply=True)
+                                        verify="the phone boots the stock menu again", apply=True,
+                                        volume_root=volume)
         print(("ok   " if result.allowed else "FAIL ") + result.message)
         if not result.allowed:
             return 1
@@ -106,9 +107,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     # One object, one decision: the loader is a protected boot-chain file, so its backup lives outside the volume and the gate checks that the
-    # backup is a copy of the very object being replaced.
+    # backup is a copy of the very object being replaced -- and that it is not on the volume the loader boots from.
     result = gate().write_protected(loader, args.control_mark, backup_dir=args.backup_dir,
-                                    reason=args.reason, verify=args.verify, apply=True)
+                                    reason=args.reason, verify=args.verify, apply=True, volume_root=volume)
     print(("ok   " if result.allowed else "FAIL ") + result.message)
     if not result.allowed:
         return 1

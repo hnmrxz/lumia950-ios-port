@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import plistlib
 import subprocess
@@ -19,6 +20,18 @@ import tomllib
 SPEC = importlib.util.spec_from_file_location("native_stage", Path(__file__).with_name("stage-native-bringup.py"))
 STAGE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(STAGE)
+
+
+def _gate():
+    """The one place a protected replacement is decided, shared with every other writer in the repository."""
+    spec = importlib.util.spec_from_file_location("boot_chain_io", Path(__file__).with_name("boot-chain-io.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+GATE = _gate()
 
 
 PHONE = Path("/Volumes/EFIESP")
@@ -149,15 +162,86 @@ def measured_phone_windows(partition_uuid):
 
 
 def backup_root_ok(backup_root, whole):
-    """The backup has to survive the phone: a different volume by construction."""
+    """The backup has to survive the phone: a different volume by construction, resolved through any link.
+
+    The letter is not enough on its own. A junction or a symlink under a different letter can land inside the phone's
+    volume, and then the "verified backup" dies with the thing it exists to restore -- the same defect the boot-chain gate
+    refuses for a single object. So the resolved paths must not nest, and the host-specific separation still has to hold.
+    """
+    backup_root = Path(backup_root)
+    phone = Path(PHONE)
     if HOST == "windows":
         # A path without a drive cannot be shown to be a different volume, so it is refused
         # rather than guessed at.
         backup_drive = (backup_root.drive or "").casefold()
-        phone_drive = (PHONE.drive or "").casefold()
-        return bool(backup_drive) and bool(phone_drive) and backup_drive != phone_drive
-    return backup_root.is_relative_to(BACKUP_VOLUME.resolve()) and \
-        disk_info(BACKUP_VOLUME)["ParentWholeDisk"] != whole["DeviceIdentifier"]
+        phone_drive = (phone.drive or "").casefold()
+        if not (backup_drive and phone_drive and backup_drive != phone_drive):
+            return False
+    elif not Path(os.path.realpath(backup_root)).is_relative_to(BACKUP_VOLUME.resolve()) or \
+            disk_info(BACKUP_VOLUME)["ParentWholeDisk"] == whole["DeviceIdentifier"]:
+        return False
+    resolved_backup = Path(os.path.realpath(backup_root))
+    resolved_phone = Path(os.path.realpath(phone))
+    return not (resolved_backup == resolved_phone or resolved_phone in resolved_backup.parents)
+
+
+def backup_object(destination, backup):
+    """A byte copy of one protected object, hash-named, so an authorised replacement has recovery material of its own.
+
+    The volume archive records the ESP as a whole; the gate decides about one object at a time and needs that object's bytes.
+    A file whose name already claims this hash is verified rather than overwritten, so re-running an install cannot destroy the
+    recovery file the first run left.
+    """
+    destination = Path(destination)
+    if not destination.is_file():
+        return None
+    data = destination.read_bytes()
+    expected = digest(data)
+    kept = Path(backup) / "objects" / f"{destination.name}.{expected[:12]}.before"
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    if kept.is_file():
+        if digest(kept.read_bytes()) != expected:
+            raise ValueError(f"recovery material at {kept} is not the object it is named for; refusing to overwrite it")
+        return kept
+    shutil.copy2(destination, kept)
+    if digest(kept.read_bytes()) != expected:
+        raise ValueError(f"the copy at {kept} does not hash to {destination}")
+    return kept
+
+
+def authorise_object(destination, backup, args, *, delete=False, replace=None):
+    """Ask the gate about one object, with that object's own recovery copy and the run's reason.
+
+    The install keeps its own volume identity (a FAT size, a GPT partition GUID, five boot hashes) and its own archive-level
+    rollback; what it did not have was a per-object authorisation, which is the part the gate owns. Folding that in is the
+    change here: a replacement is authorised for the bytes it is about to replace, and a delete is authorised with a copy of
+    what it removes.
+    """
+    destination = Path(destination)
+    present = destination.is_file() if replace is None else replace
+    kept = backup_object(destination, backup) if present else None
+    reason = getattr(args, "reason", None) or (
+        "remove the files the native bring-up stage created" if delete else
+        "install the verified native bring-up stage on the measured Lumia EFIESP")
+    verify = getattr(args, "verify", None) or (
+        "before.json and the archive are checked, and every file the restore writes is read back" if delete else
+        "every written file is read back against the stage and before.json records the untouched rest")
+    decision = GATE.authorise(destination, replace=present, delete=delete, backup=kept, reason=reason, verify=verify,
+                              expect_sha=digest(destination.read_bytes()) if present else None)
+    if not decision.allowed:
+        raise ValueError(decision.message)
+    return decision
+
+
+def write_authorised(destination, data, decision):
+    """Write one object the gate authorised for exactly these bytes, re-checking them under the object's lock."""
+    destination = Path(destination)
+    with GATE.target_lock(destination):
+        if decision.object_sha is not None:
+            current = digest(destination.read_bytes()) if destination.is_file() else None
+            if current != decision.object_sha:
+                raise ValueError(f"{destination} changed after the decision was made; nothing else is written")
+        write_verified(destination, data)
 
 
 def phone_identity(volume_uuid, partition_uuid):
@@ -270,13 +354,24 @@ def install(args):
             if digest(verified.extractfile(name).read()) != expected["sha256"]:
                 raise ValueError(f"backup archive verification failed: {name}; phone remains untouched")
     phone_identity(args.volume_uuid, args.partition_uuid)
+    # One object, one decision: the fallback is a protected object and it is replaced, so it is authorised for the bytes it holds
+    # now, with a copy of those bytes beside the archive. The files the stage creates are protected paths that did not exist, which
+    # the gate allows and records.
+    decisions = {name: authorise_object(phone_file(name), backup, args)
+                 for name in files if name != "EFI/BOOT/BOOTAA64.EFI"}
+    fallback = "EFI/BOOT/BOOTAA64.EFI"
+    decisions[fallback] = authorise_object(PHONE / fallback, backup, args, replace=True)
     for name, data in files.items():
-        if name != "EFI/BOOT/BOOTAA64.EFI":
-            write_verified(phone_file(name), data)
+        if name != fallback:
+            write_authorised(phone_file(name), data, decisions[name])
     for name, data in files.items():
-        if name != "EFI/BOOT/BOOTAA64.EFI" and phone_file(name).read_bytes() != data:
+        if name != fallback and phone_file(name).read_bytes() != data:
             raise ValueError("staged phone files changed; old fallback remains intact")
-    write_verified(PHONE / "EFI/boot/BOOTAA64.EFI", files["EFI/BOOT/BOOTAA64.EFI"])
+    # The volume is re-identified immediately before the one write that can leave the phone unbootable. measured_phone, not
+    # phone_identity: the payload files are already on the volume, so the pre-install "no EFI/UniXNU" refusal no longer applies --
+    # what has to hold is that this is still the same volume and still a FAT ESP on the USB disk.
+    measured_phone(args.volume_uuid, args.partition_uuid)
+    write_authorised(PHONE / fallback, files[fallback], decisions[fallback])
     sync()
     time.sleep(2)
     for name, data in files.items():
@@ -327,15 +422,21 @@ def restore(args):
         for name, entry in plan.items():
             target = phone_file(name)
             if entry["action"] == "delete":
+                # Removing a file the install created is a protected delete: the gate is asked with a copy of what goes away, so
+                # the removal itself can be undone.
                 if target.exists():
-                    target.unlink()
+                    authorise_object(target, backup, args, delete=True)
+                    with GATE.target_lock(target):
+                        target.unlink()
                 continue
             original = by_folded[name.casefold()]
             data = archive.extractfile(original).read()
             if digest(data) != originals[original]["sha256"]:
                 raise ValueError(f"{archive_path} does not match {before_path} for {original}; "
                                  "the phone is untouched")
-            write_verified(target, data)
+            # A restore is a protected replacement too: the bytes on the phone now are the recovery material for undoing it.
+            decision = authorise_object(target, backup, args)
+            write_authorised(target, data, decision)
     sync()
     for name, entry in plan.items():
         target = phone_file(name)

@@ -25,7 +25,8 @@ class SwapLoaderTests(unittest.TestCase):
     def setUp(self):
         self.module = load()
         self.temporary = tempfile.TemporaryDirectory()
-        self.volume = Path(self.temporary.name)
+        # The volume is a directory of its own: a backup written beside it is outside the volume, and one written inside is not.
+        self.volume = Path(self.temporary.name) / "EFIESP"
         (self.volume / "EFI" / "BOOT").mkdir(parents=True)
         self.loader = self.volume / "EFI" / "BOOT" / "BOOTAA64.EFI"
         self.loader_bytes = b"loader" * 40
@@ -82,6 +83,13 @@ class SwapLoaderTests(unittest.TestCase):
 
     def test_apply_without_a_mark_is_refused(self):
         self.assertEqual(self.run_script("--apply"), 2)
+
+    def test_a_backup_inside_the_efiesp_volume_is_refused(self):
+        """The gate proves the backup is outside the volume it protects; a backup on EFIESP dies with EFIESP."""
+        inside = self.volume / "EFI" / "backups"
+        self.assertEqual(self.run_script("--control-mark", str(self.mark), "--apply", "--backup-dir", str(inside)), 1)
+        self.assertEqual(self.loader.read_bytes(), self.loader_bytes)
+        self.assertFalse(inside.exists(), "nothing may be created inside the volume either")
 
     def test_missing_volume_is_refused(self):
         self.assertEqual(self.module.main(["--efiesp", str(Path(self.temporary.name) / "absent"), "--show"]), 2)

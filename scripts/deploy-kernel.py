@@ -122,8 +122,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     current = target / KERNEL
     previous_note = "(none)"
+    # The volume root is passed with the destination: the gate proves the backup is outside *this* volume, and refuses when it cannot.
     result = gate().write_protected(current, kernel, backup_dir=args.backup_dir, reason=args.reason,
-                                    verify=args.verify, apply=True)
+                                    verify=args.verify, apply=True, volume_root=mainos)
     print(("ok   " if result.allowed else "FAIL ") + result.message)
     if not result.allowed:
         return 1
@@ -138,7 +139,8 @@ def main(argv: list[str] | None = None) -> int:
     if sidecar:
         # the sidecar belongs to the kernel: its own backup, its own decision, never the kernel's
         sidecar_result = gate().write_protected(target / SIDECAR, sidecar, backup_dir=args.backup_dir,
-                                                reason=args.reason + " (sidecar)", verify=args.verify, apply=True)
+                                                reason=args.reason + " (sidecar)", verify=args.verify, apply=True,
+                                                volume_root=mainos)
         print(("ok   " if sidecar_result.allowed else "FAIL ") + sidecar_result.message)
         if not sidecar_result.allowed:
             return 1
@@ -158,7 +160,8 @@ def main(argv: list[str] | None = None) -> int:
     staged.parent.mkdir(parents=True, exist_ok=True)
     staged.write_text(manifest_text, encoding="utf-8")
     manifest_result = gate().write_protected(manifest, staged, backup_dir=args.backup_dir,
-                                             reason=args.reason + " (manifest)", verify=args.verify, apply=True)
+                                             reason=args.reason + " (manifest)", verify=args.verify, apply=True,
+                                             volume_root=mainos)
     print(("ok   " if manifest_result.allowed else "FAIL ") + manifest_result.message)
     if not manifest_result.allowed:
         return 1

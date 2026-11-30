@@ -364,6 +364,64 @@ class NativeInstallTests(unittest.TestCase):
             self.run_update()
         self.assertEqual(self.contents(self.phone), self.before_update)
 
+    # --------------------------------------------------------------------------------------------------- the gate, folded in
+    def test_the_install_asks_the_gate_per_object_and_keeps_its_bytes(self):
+        """The installer's own model covers the volume; the per-object decision and its recovery copy come from the gate."""
+        self.run_install()
+        backup = next(self.args.backup_root.iterdir())
+        kept = list((backup / "objects").glob("BOOTAA64.EFI.*.before"))
+        self.assertEqual(len(kept), 1, "the replaced fallback has its own recovery copy, named for its hash")
+        self.assertEqual(kept[0].read_bytes(), self.before["EFI/boot/BOOTAA64.EFI"])
+
+    def test_a_refused_decision_stops_the_install_before_any_write(self):
+        """The gate is not advisory: if it refuses, nothing on the phone is touched."""
+        real = INSTALL.GATE.authorise
+
+        def refusing(destination, **kwargs):
+            if str(destination).endswith("BOOTAA64.EFI"):
+                return INSTALL.GATE.Decision(False, "refused: synthetic refusal for the test")
+            return real(destination, **kwargs)
+
+        with patch.object(INSTALL.GATE, "authorise", refusing):
+            with self.assertRaisesRegex(ValueError, "synthetic refusal"):
+                self.run_install()
+        self.assertEqual(self.contents(self.phone), self.before, "a refused decision must leave the volume alone")
+
+    def test_the_restore_asks_the_gate_before_it_removes_a_created_file(self):
+        """A rollback deletes protected objects too, so the deletes are authorised the same way."""
+        self.run_install()
+        backup = next(self.args.backup_root.iterdir())
+        restore = argparse.Namespace(stage=self.stage, volume_uuid="expected-volume",
+                                     partition_uuid="expected-partition", restore=backup, apply=True)
+        real = INSTALL.GATE.authorise
+
+        def refusing_delete(destination, **kwargs):
+            if kwargs.get("delete"):
+                return INSTALL.GATE.Decision(False, "refused: synthetic delete refusal")
+            return real(destination, **kwargs)
+
+        with patch.object(INSTALL.GATE, "authorise", refusing_delete):
+            with self.assertRaisesRegex(ValueError, "synthetic delete refusal"):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    INSTALL.restore(restore)
+        self.assertTrue((self.phone / "EFI/UniXNU/UniXNU.efi").is_file(),
+                        "a refused delete must leave the file where it was")
+
+    def test_a_backup_link_into_the_phone_volume_is_refused(self):
+        """A junction or symlink under another path is not another volume; the resolved path decides."""
+        link = self.ssd / "link-to-phone"
+        try:
+            link.symlink_to(self.phone, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            import subprocess
+            result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(self.phone)],
+                                    capture_output=True, text=True, errors="replace")
+            if result.returncode != 0:
+                self.skipTest("this host cannot create a directory symlink or junction")
+        self.assertFalse(INSTALL.backup_root_ok(link, self.whole))
+        self.assertFalse(INSTALL.backup_root_ok(self.phone / "backups", self.whole))
+        self.assertTrue(INSTALL.backup_root_ok(self.ssd / "backups", self.whole))
+
 
 class WindowsBackendTests(NativeInstallTests):
     """The same guarantees through the Windows storage backend.
@@ -388,6 +446,9 @@ class WindowsBackendTests(NativeInstallTests):
     test_update_low_space_releases_only_the_backed_up_experimental_kernel = _skip_macos_fixture
     test_update_wrong_boot_flag_and_insufficient_space_refused = _skip_macos_fixture
     test_update_rejects_foreign_or_escaping_original_inventory = _skip_macos_fixture
+    # The link case needs the backup on a different volume from the phone; this fixture puts both on one temp drive, where the
+    # same-drive rule already refuses and the resolution under test never decides anything.
+    test_a_backup_link_into_the_phone_volume_is_refused = _skip_macos_fixture
 
     def setUp(self):
         self.real_backup_root_ok = INSTALL.backup_root_ok

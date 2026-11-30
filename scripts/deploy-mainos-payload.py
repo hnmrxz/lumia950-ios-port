@@ -76,8 +76,9 @@ def main(argv: list[str] | None = None) -> int:
             continue
         destination.parent.mkdir(parents=True, exist_ok=True)
         # Each file gets its own backup and its own decision: a decision recorded for one payload file must not authorise the next one.
+        # The phone root goes with it, so the gate can prove the backup is not on the volume it is writing.
         result = gate().write_protected(destination, path, backup_dir=backup, reason=args.reason,
-                                        verify=args.verify, apply=True)
+                                        verify=args.verify, apply=True, volume_root=args.phone)
         print(("      ok   " if result.allowed else "      FAIL ") + result.message)
         if not result.allowed:
             return 1
