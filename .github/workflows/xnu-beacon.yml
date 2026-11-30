@@ -176,7 +176,8 @@ jobs:
           "$objdump" -d "$image" > "$GITHUB_WORKSPACE/kernel.disasm.txt" 2> "$GITHUB_WORKSPACE/kernel.disasm.err"
           "$objdump" -t "$image" > "$GITHUB_WORKSPACE/kernel.symbols.txt" 2>> "$GITHUB_WORKSPACE/kernel.disasm.err"
           cat "$GITHUB_WORKSPACE/kernel.disasm.txt" "$GITHUB_WORKSPACE/kernel.symbols.txt" > "$GITHUB_WORKSPACE/kernel.disasm+symbols.txt"
-          grep -E '(_start|_common_start)$' "$GITHUB_WORKSPACE/kernel.symbols.txt" | head -10 || true
+          grep -E '(_start|_common_start)$' "$GITHUB_WORKSPACE/kernel.symbols.txt" | head -10 \
+            || echo "the beacon symbols are not in -t output; the checker reads the inline disassembly labels"
 
       - name: Prove the linked image carries the requested beacons
         # Hard gate. A label in start.s is not evidence: the checker requires the exact nine-instruction sequence of each requested
