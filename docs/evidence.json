@@ -1348,6 +1348,22 @@
         }
       ],
       "limits": "A write to the handset volume, not a boot: no cold boot was performed and no band has been observed yet"
+    },
+    {
+      "id": "m1b-b0-b1-handset-result",
+      "what": "Single cold boot of the deployed beacon kernel on the Lumia 950: below the loader green block (panel rows 0-119) a thin full-width line appears at photo rows ~411-419, blue on top and cyan below, which maps to panel rows 200 (B0, blue 0xFF0000FF) and 202 (B1, cyan 0xFF00FFFF); the loader log in the same frame shows entry words D285E009..., the first B0 instructions, so the hand-off went to this image",
+      "label": "hardware-tested",
+      "evidence": [
+        {
+          "label": "hardware-tested",
+          "path": "docs/hardware/m1b-b0-b1-handset-result.md"
+        },
+        {
+          "label": "hardware-tested",
+          "path": "docs/hardware/m1b-handset-b0b1-20261201.jpg"
+        }
+      ],
+      "limits": "B0 and B1 only: the build carries no arm_init instrument, so nothing is claimed about arm_init, boot_args parsing, XNU entry completion or BSD; the photo is a photograph, so the identification is by position, colour order and full width, not by byte comparison"
     }
   ]
 }
