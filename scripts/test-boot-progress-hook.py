@@ -350,14 +350,16 @@ class GeneratedSnapshotTests(unittest.TestCase):
         cls.module = load()
 
     def injected(self, band_row: int = 300) -> str:
-        source = ROOT / "build" / "local" / "xnu-arm_init.c"
-        if not source.is_file():
-            self.skipTest("the cached arm_init.c is not present")
+        """The generated C, from a committed fixture rather than a cached build tree.
+
+        `build/` is ignored, so a test that needed `build/local/xnu-arm_init.c` would skip on every CI runner and
+        the generated-C checks would never execute there. SAMPLE already carries the two anchors the injector needs.
+        """
         temporary = tempfile.mkdtemp()
         tree = pathlib.Path(temporary) / "osfmk" / "arm"
         tree.mkdir(parents=True)
         path = tree / "arm_init.c"
-        path.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        path.write_text(SAMPLE, encoding="utf-8")
         self.assertEqual(self.module.main(["--root", temporary, "--band-row", str(band_row),
                                            "--pre-vm-cover", "--apply"]), 0)
         return path.read_text(encoding="utf-8")
@@ -508,14 +510,11 @@ class GeneratedSnapshotTests(unittest.TestCase):
             self.assertNotIn(forbidden, block, "the witness must not touch rows outside 300..307")
 
     def test_check_rejects_a_yellow_band_that_reuses_row_or_moves(self):
-        source = ROOT / "build" / "local" / "xnu-arm_init.c"
-        if not source.is_file():
-            self.skipTest("the cached arm_init.c is not present")
         temporary = tempfile.mkdtemp()
         tree = pathlib.Path(temporary) / "osfmk" / "arm"
         tree.mkdir(parents=True)
         path = tree / "arm_init.c"
-        path.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        path.write_text(SAMPLE, encoding="utf-8")
         self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover", "--apply"]), 0)
         self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover", "--check"]), 0)
         original = path.read_text(encoding="utf-8")
