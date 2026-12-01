@@ -1412,6 +1412,22 @@
         }
       ],
       "limits": "Whether the orange band appears is the pending single cold boot; emulation does not decide it, and the block deliberately refuses to draw when the pages are not mapped"
+    },
+    {
+      "id": "m1b-pre-vm-band-handset",
+      "what": "Single cold boot of the AD0D1448 image: the blue/cyan beacon line (rows ~200/202) and the entry red band (rows ~300-307) are present and unchanged, but no magenta band appears anywhere and specifically none at the expected pre-VM rows 310-317; the linked image does contain the pre-VM block immediately before arm_vm_init (TTBR0 walk, AF and identity checks, 0xFFFF80FF store, matching cache clean), so the absence is not a build or injection loss",
+      "label": "hardware-tested",
+      "evidence": [
+        {
+          "label": "hardware-tested",
+          "path": "docs/hardware/m1b-pre-vm-band-result.md"
+        },
+        {
+          "label": "hardware-tested",
+          "path": "docs/hardware/m1b-handset-prevm-20261201.jpg"
+        }
+      ],
+      "limits": "Result B of the agreed table: the photo cannot distinguish execution stopping before the block from the block refusing to draw because a page is not valid identity with AF; neither PE_init_platform, arm_vm_init, boot_args nor BSD is proven, and no particular init function may be blamed yet"
     }
   ]
 }
