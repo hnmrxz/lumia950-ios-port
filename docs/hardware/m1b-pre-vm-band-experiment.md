@@ -272,3 +272,27 @@ kprintf/串口、`PE_parse_boot_argn` 新调用、GIC/GPU/SDHCI/存储、GPT 自
 
 同 SHA 的 QEMU 控制使用 fixture 自带 args（不含 `lumia-early-map`），**不执行** early-map、快照、黄带或覆盖代码。
 因此 QEMU 只作为普通路径控制；仪器路径由上面的 generated-C harness 证明，二者不互相替代。
+
+### 构建与部署（round 5，2026-12-01）
+
+| 项 | 值 |
+|---|---|
+| XNU beacon 运行 | 46602923859 **success**（提交 `846a7e0`） |
+| 主 CI 运行 | 46602915351 **success**（`validate` 53s；generated-C 测试在 gcc/x86 上真实执行） |
+| 内核 SHA256 | **`ea0b4a4822eadeca12ef8023fcb7acdb1aefec759869098e0f5843125662146b`** |
+| `arm_init.c` SHA256 | `8227f75bbe2d28e84aa87bf2d9e8db4571ff93023ed099bee414e557dd49ab4d` |
+| 生成 C 位置 | 快照 L581、黄带 L658、`PE_init_platform` L684、`arm_vm_init` L962 |
+| 反汇编 | 快照以 `stp w11, w5, [x25]` 收尾；黄带 `0x79ec468 mov w11, #0x12c`、`0x79ec46c mov w13, #-0x100`、写循环 `0x79ec480`、清理 `0x79ec4b8`、`dsb sy` `0x79ec4c8`；随后 `0x79ec4ec bl _PE_init_platform` |
+| 产物上的 generated-C harness | 快照 `valid=1 count=9`，页 316–324；黄带在 `valid=0` 时仍写 8640 words，哨兵 `dirty=0`、`bad=0` |
+| B0/B1 审计 | **PASS** |
+| 同 SHA QEMU | 普通路径停在 `_arm_vm_init+0x0`；fixture args **不含** `lumia-early-map`，不执行仪器路径，不作为仪器证据 |
+| 部署 | `H:\EFI\UniXNU\Payloads\kernel.macho` = `ea0b4a48…` |
+| 备份 | `D:\lumia950-backup\pp5-20261201T081026Z\kernel.macho.aab3d27c9147.before`（= `aab3d27c…`） |
+| 未写 | ADT `B2A6F000…`、`unixnu.toml` `D0849F0C…`、`BOOTAA64.EFI` `9D9311B3…` |
+
+### 一个被本轮修正的测试盲区
+
+`build/` 被 gitignore，旧测试依赖 `build/local/xnu-arm_init.c`，所以在所有 CI runner 上 generated-C 检查都是跳过的。
+本轮先改为使用测试文件内的 `SAMPLE` fixture，CI 随即暴露了黄带 harness 在 x86 gcc 上编译 AArch64 `dc civac` 的失败（46601371815），
+再修复为"host 副本只去掉 asm 行，asm 仍由目标内核构建（clang AArch64）编译并由文本断言覆盖"，随后 46602915351 通过。
+这条失败记录本身证明：generated-C 测试现在真的在 CI 上执行，而不是被跳过。

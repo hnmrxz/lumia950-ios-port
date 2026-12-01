@@ -1532,6 +1532,22 @@
         }
       ],
       "limits": "All red still cannot separate five cases: a fault inside the entry snapshot's table walk, a snapshot that refused, a stop before the coverage block (PE_init_platform or the five PE_parse_boot_argn guards), a strict gate refusal, or an invisible write. The same-SHA QEMU control ran the fixture args without lumia-early-map, so it did not execute the early-map, snapshot or coverage code at all"
+    },
+    {
+      "id": "m1b-yellow-witness-deploy",
+      "what": "Yellow completion witness (ea0b4a48..., built from 846a7e0 in run 46602923859): after the whole snapshot block and before PE_init_platform the image repaints rows 300-307 yellow (0xFFFFFF00) through the same mapping, with its own yellow_row/yellow_col/yellow_clean variables and cache cleaning over exactly that range; no other row is touched. Generated C: snapshot L581, yellow L658, PE_init_platform L684, arm_vm_init L962. Disassembly: mov w11,#0x12c and mov w13,#-0x100 at 0x79ec468/0x79ec46c, the store loop at 0x79ec480, the clean loop at 0x79ec4b8, dsb sy at 0x79ec4c8, then bl _PE_init_platform at 0x79ec4ec. On the artifact's own generated C the snapshot harness reports valid=1 count=9 pages 316-324, and the yellow harness writes 8640 words with dirty=0 and bad=0 even with lumia_band_entry_valid=0. B0/B1 audit PASS; deployed through the gate with the aab3d27c image kept as a hash-named backup",
+      "label": "kernel-linked",
+      "evidence": [
+        {
+          "label": "kernel-linked",
+          "path": "docs/hardware/m1b-pre-vm-band-experiment.md"
+        },
+        {
+          "label": "host-tested",
+          "path": "scripts/test-boot-progress-hook.py"
+        }
+      ],
+      "limits": "The yellow band proves the snapshot's table walk returned, not that it accepted the range and not that execution reached arm_vm_init; the same-SHA QEMU run used fixture args without lumia-early-map, so it did not execute this instrument path and is only an ordinary-path control; whether the handset turns yellow is pending one cold boot"
     }
   ]
 }
