@@ -157,3 +157,15 @@ Mach-O 反汇编核对 → B0/B1 机器码审计 → 同 SHA QEMU 控制 → 部
 把 handset 的 args（`lumia-early-map` + 五个 `lumia-skip-*`）放进 QEMU fixture 后，QEMU 在 `FAR 0x158`（ESR `0x96000005`）处异常，
 `lumia_early_map_state = 1`，停在 `_sleh_synchronous_sp1`。这正是文档记录过的 QEMU early-map 失败，不是本轮新代码的回归，
 也不能用来推断真机在 `PE_init_platform` 的行为。QEMU 仍只作为普通路径控制。
+
+## 12. Round 6 第一次照片（2026-12-01）：仍是 loader 菜单，不能判读
+
+照片显示的是 UniXNU 菜单（`version 0.1.0`、`config: \EFI\UniXNU\unixnu.toml`、entry 1 `iOS 16.7.16`、
+`Booting iOS 16.7.16 in 1 s`、`Up/Down: select` 等），不是内核阶段。画面里的绿条与蓝/青线是菜单自己的 UI，
+**不是** B0/B1；没有黄带、红带、蓝/橙状态段或品红。因此这张照片**不能**用于 round 6 的判读表。
+
+它确认了一件有用的事：菜单的 hand-off 日志打印 `video base=0x400000 display=1 row=4320 width=1080 height=1920 depth=32`，
+与仪器假设的 framebuffer 几何一致。
+
+需要重拍：等菜单消失、屏幕只剩色块且没有文字后，再等 120 秒拍照。若菜单在 1–2 分钟后重新出现，
+说明 hand-off 返回/复位，这本身也是一条结果。
