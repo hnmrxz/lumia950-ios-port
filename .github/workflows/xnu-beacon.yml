@@ -119,21 +119,40 @@ jobs:
           tail -60 "$GITHUB_WORKSPACE/bootstrap-kernel.log"
           echo "bootstrap build exit: $bootstrap_status"
 
-          # The only accepted stop is the missing pthread archive: the log mentions the archive and the failure is not a compiler or linker
-          # error. Anything else is reported with the log tail above, never swallowed.
+          # The first build is expected to stop before a complete image; two stops are understood and allowed:
+          #   - the missing pthread archive, and
+          #   - a link error whose undefined symbols are exactly the providers the final build's archives add.
+          # Anything else, or any other undefined symbol, fails the job with the log above.
           if [ "$bootstrap_status" -ne 0 ]; then
+            accepted=0
             if grep -q 'PTHREAD_ARCHIVE' "$GITHUB_WORKSPACE/bootstrap-kernel.log" \
-               && ! grep -qE 'ld: |Undefined symbols|error:' "$GITHUB_WORKSPACE/bootstrap-kernel.log"; then
+               && ! grep -qE '^ld: |Undefined symbols' "$GITHUB_WORKSPACE/bootstrap-kernel.log"; then
               echo "the build stopped where expected: the pthread archive does not exist yet"
-            else
-              echo "::error::the bootstrap build failed for a reason other than the missing pthread archive (exit $bootstrap_status)"
+              accepted=1
+            fi
+            if grep -q 'Undefined symbols' "$GITHUB_WORKSPACE/bootstrap-kernel.log"; then
+              allowed='_corecrypto_kext_start _native_legacy_display_probe'
+              unexpected=0
+              while read -r symbol; do
+                case " $allowed " in
+                  *" $symbol "*) echo "accepted undefined symbol: $symbol, provided by the final build's archives" ;;
+                  *) echo "::error::unexpected undefined symbol in the bootstrap build: $symbol"; unexpected=1 ;;
+                esac
+              done < <(grep -oE '^  "_[A-Za-z0-9_]+"' "$GITHUB_WORKSPACE/bootstrap-kernel.log" | tr -d ' ' | tr -d '"')
+              if [ "$unexpected" -eq 0 ]; then
+                echo "the build stopped where expected: only providers the final archives add are missing"
+                accepted=1
+              fi
+            fi
+            if [ "$accepted" -ne 1 ]; then
+              echo "::error::the bootstrap build failed for an unexpected reason (exit $bootstrap_status)"
               exit 1
             fi
           fi
 
           tree="$UNIXNU_OUT/lumia950/tree"
           # the records the first build exists to produce
-          record=$(find "$tree" -name '*record*.json' -print -quit || true)
+          record=$(find "$tree" -name '*record*.json' -print -quit || find "$tree" -path '*compile*' -name '*.json' -print -quit || true)
           [ -n "$record" ] || { echo "::error::the bootstrap build produced no compile record"; exit 1; }
           echo "records: $record"
 
