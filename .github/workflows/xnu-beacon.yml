@@ -146,6 +146,21 @@ jobs:
           cp "$start" "$GITHUB_WORKSPACE/start-after.s"
           echo "START_S=$start" >> "$GITHUB_ENV"
 
+      - name: Add the arm_init band, below the green block
+        # B0/B1 prove the entry and common_start. This band is the arm_init witness: it draws through the address the loader reported, right after
+        # PE_init_platform(), before the VM work, and rows 300..307 are outside the loader's green block (0..119) and away from the beacons
+        # (200/202). It is the existing early-map instrument, moved -- not a new drawing path.
+        run: |
+          tree="$UNIXNU_OUT/lumia950/tree"
+          python3 "$GITHUB_WORKSPACE/ci/boot-progress.py" --root "$tree" --band-row 300 --apply
+          python3 "$GITHUB_WORKSPACE/ci/boot-progress.py" --root "$tree" --band-row 300 --check
+          arm=$(find "$tree" -path '*/osfmk/arm/arm_init.c' -print -quit)
+          [ -n "$arm" ] || { echo "::error::no arm_init.c under $tree"; exit 1; }
+          echo "ARM_INIT_S=$arm" >> "$GITHUB_ENV"
+          sha256sum "$arm" | tee "$GITHUB_WORKSPACE/arm-init-after.sha256"
+          cp "$arm" "$GITHUB_WORKSPACE/arm-init-after.c"
+          grep -n 'row = 300' "$arm" | head -10
+
       - name: Compile and link the kernel
         run: |
           set +e
@@ -203,6 +218,8 @@ jobs:
             start-after.sha256
             start-compiled.sha256
             start-after.s
+            arm-init-after.sha256
+            arm-init-after.c
             beacon-macho.json
             beacon-macho.txt
             objdump-version.txt

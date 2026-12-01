@@ -46,6 +46,16 @@ class XnuBeaconWorkflowTests(unittest.TestCase):
         self.assertIn("--check", body, "the injection is verified, not assumed")
         self.assertIn("start-after.sha256", body)
 
+    def test_the_arm_init_band_is_added_before_the_compile(self):
+        self.assertLess(self.text.index("- name: Add the arm_init band"),
+                        self.text.index("- name: Compile and link the kernel"),
+                        "the band has to be in the source before it is compiled")
+        body = self.step_body("Add the arm_init band, below the green block")
+        self.assertIn("boot-progress.py", body)
+        self.assertIn("--band-row 300", body)
+        self.assertIn("--check", body)
+        self.assertIn("row = 300", body)
+
     def test_the_artifact_keeps_the_evidence(self):
         body = self.step_body("Keep the phase-2 evidence")
         for expected in ("kernel.sha256", "kernel.log", "start-before.sha256", "start-after.sha256",

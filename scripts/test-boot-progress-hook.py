@@ -113,6 +113,22 @@ class BootProgressHookTests(unittest.TestCase):
         code = self.module.main(["--root", self.temporary.name, "--apply"])
         self.assertEqual(code, 0, "a tree without the anchors must not fail the run on its own")
 
+    def test_the_band_row_can_be_moved_without_losing_its_cache_cleaning(self):
+        """A band moved to row 300 must clean rows 300..307, not the rows it used to occupy."""
+        source = (ROOT / "ci" / "boot-progress.py").read_text(encoding="utf-8")
+        spec = importlib.util.spec_from_file_location("boot_progress_band", ROOT / "ci" / "boot-progress.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        text = module.retarget_band(module.EARLY_MAP, 300)
+        self.assertIn("for (row = 300; row < 308; row++)", text)
+        self.assertIn("for (row = (300 * stride) / 64; row < (308 * stride) / 64; row++)", text)
+        self.assertIn("((unsigned long)pa + 300 * stride) & ~4095UL", text)
+        self.assertIn("((unsigned long)pa + 307 * stride + width * 4 - 1) & ~4095UL", text)
+        self.assertNotIn("for (row = 8; row < 16; row++)", text, "no loop may stay at the old rows")
+        self.assertNotIn("15 * stride", text, "and no bound may stay at the old last row")
+        self.assertIn("--band-row", source, "the injector exposes the choice")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -328,8 +328,9 @@ def apply_bsd(path: Path) -> tuple[bool, str]:
             return False, "skipped: no <sys/param.h> include to anchor the console header"
         text = text.replace(BSD_INCLUDE_ANCHOR, BSD_INCLUDE_ANCHOR + BSD_INCLUDE, 1)
     text = text.replace(BSD_ANCHOR, BSD_STAGE + BSD_ANCHOR, 1)
+    text = retarget_band(text, band_row)
     path.write_text(text, encoding="utf-8")
-    return True, "patched"
+    return True, f"patched (band rows {band_row}..{band_row + 7})"
 
 
 def check_bsd(path: Path) -> tuple[bool, str]:
@@ -343,7 +344,31 @@ def check_bsd(path: Path) -> tuple[bool, str]:
     return True, "ok"
 
 
-def apply_to(path: Path, identity: bool = False) -> tuple[bool, str]:
+def retarget_band(text: str, row: int) -> str:
+    """Move the early-map band from row 8 to `row`, keeping its height and its cache cleaning in step.
+
+    The band is eight rows; every bound below was written for the original 8..15. Moving one without the others would draw rows outside the
+    range whose cache lines are cleaned, which is exactly how a band disappears.
+    """
+    if row == 8:
+        return text
+    replacements = (
+        ("for (row = 8; row < 16; row++)", f"for (row = {row}; row < {row + 8}; row++)"),
+        ("for (row = (8 * stride) / 64; row < (16 * stride) / 64; row++)",
+         f"for (row = ({row} * stride) / 64; row < ({row + 8} * stride) / 64; row++)"),
+        ("for (row = 16 + (8 * stride) / 64; row < 16 + (16 * stride) / 64; row++)",
+         f"for (row = 16 + ({row} * stride) / 64; row < 16 + ({row + 8} * stride) / 64; row++)"),
+        ("((unsigned long)pa + 8 * stride) & ~4095UL", f"((unsigned long)pa + {row} * stride) & ~4095UL"),
+        ("((unsigned long)pa + 15 * stride + width * 4 - 1) & ~4095UL",
+         f"((unsigned long)pa + {row + 7} * stride + width * 4 - 1) & ~4095UL"),
+        ("8 rows starting at row 8", f"8 rows starting at row {row}"),
+    )
+    for old, new in replacements:
+        text = text.replace(old, new)
+    return text
+
+
+def apply_to(path: Path, identity: bool = False, band_row: int = 8) -> tuple[bool, str]:
     text = path.read_text(encoding="utf-8", errors="replace")
     if MARKER in text:
         return True, "already carries the calls"
@@ -400,8 +425,10 @@ def apply_to(path: Path, identity: bool = False) -> tuple[bool, str]:
     return True, "patched"
 
 
-def check(path: Path) -> tuple[bool, str]:
+def check(path: Path, band_row: int = 8) -> tuple[bool, str]:
     text = path.read_text(encoding="utf-8", errors="replace")
+    if band_row != 8 and f"for (row = {band_row}; row < {band_row + 8}; row++)" not in text:
+        return False, f"the early-map band is not at row {band_row}"
     missing = [str(stage) for stage in (0, 1) if f"args->CommandLine, {stage})" not in text]
     if missing:
         return False, f"missing stage calls: {', '.join(missing)}"
@@ -419,6 +446,9 @@ def check(path: Path) -> tuple[bool, str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", action="append", default=[], type=Path)
+    parser.add_argument("--band-row", type=int, default=8,
+                        help="first panel row of the early-map band (default 8). The handset experiment uses a row below the "
+                             "loader's green block (rows 0-119) and away from the B0/B1 beacons (rows 200/202)")
     parser.add_argument("--identity", action="store_true",
                         help="also emit the identity-map probe (draws only if TTBR0 maps the panel identity)")
     parser.add_argument("--apply", action="store_true")
@@ -438,7 +468,7 @@ def main(argv: list[str] | None = None) -> int:
         if path.name == "bsd_init.c":
             ok, message = apply_bsd(path) if args.apply else check_bsd(path)
         else:
-            ok, message = apply_to(path, identity=args.identity) if args.apply else check(path)
+            ok, message = apply_to(path, identity=args.identity) if args.apply else check(path, args.band_row)
         if ok:
             print(f"ok   {path}: {message}")
             patched += 1
