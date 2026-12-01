@@ -500,8 +500,13 @@ def check_bsd(path: Path, band_row: int = 8) -> tuple[bool, str]:
         return False, "missing the console header include"
     if "extern struct vc_info vinfo;" not in text:
         return False, "missing the vinfo declaration the bar draws through"
-    if text.find("native_boot_progress_stage(") < text.find(BSD_ANCHOR):
-        return False, "the console bar landed before throttle_init() instead of at it"
+    # the block is inserted immediately before throttle_init(), so the anchor has to come after the call, not before it
+    stage = text.find("native_boot_progress_stage((void *)vinfo.v_baseaddr")
+    anchor = text.find(BSD_ANCHOR, stage)
+    if anchor < 0:
+        return False, "the console bar is not immediately before throttle_init()"
+    if "report what it can see" not in text:
+        return False, "the console bar block is not the instrumented one"
     return True, "ok"
 
 
