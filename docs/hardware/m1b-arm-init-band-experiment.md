@@ -58,3 +58,35 @@ python scripts/deploy-early-map.py --efiesp R: --mainos H: --kernel <构建产�
 - 红带代码是既有 early-map 路径，之前已在真机画出过红带（行 8–15），改的只有行号与配套的 cache 清理、页范围检查；
 - 三个循环与两处页边界必须一起移动，静态测试已断言（`test_the_band_row_can_be_moved_without_losing_its_cache_cleaning`）；
 - 若红带未出现，先确认照片上确实有蓝/青、且部署哈希与构建一致，再谈"未到 arm_init"。
+
+## 7. 构建与部署结果（2026-12-01）
+
+| 项 | 值 |
+|---|---|
+| XNU beacon 运行 | 46560578386，**success**（提交 `95e2c2a`） |
+| 内核 | `mach.development.bcm2837.unstripped`，**SHA256 `C7DE8DAB6040BA26FD9A1D79EE7E581AE43FB7F7BB022B2592C41C2724595EDD`** |
+| `start.s` | 与 B0/B1 基线相同（`20014911…`），B0/B1 未改 |
+| `arm_init.c` | `32eb2314…`，含 `row = 300..307`、两条 cache 清理循环、`300/307 * stride` 页边界 |
+| B0/B1 机器码审计 | **PASS**（`beacon-macho.txt`） |
+| QEMU B0/B1 对照 | **PASS**：同一 SHA，`arm_vm_init` 到达，B0 `x9=0x4d2f00 w10=0xff0000ff`，B1 `x9=0x4d50c0 w10=0xff00ffff`；行地址在 QEMU RAM 之外，内存不可观测（与上轮一致） |
+| 部署 | `H:\EFI\UniXNU\Payloads\kernel.macho` 写入 `C7DE8DAB…`，写后哈希一致 |
+| 备份 | `D:\lumia950-backup\arminit-20261201T023837Z\kernel.macho.db3d40905e1d.before`（= 上一版 `DB3D4090…`） |
+| 未写 | ADT `B2A6F000…`、配置 `D0849F0C…`、`BOOTAA64.EFI` `9D9311B3…` 均未变 |
+
+### 构建过程中被修掉的四处 CI 缺陷
+
+1. 多余引号让 run 块无法解析（`bash -n` 静态测试现在会拦住）；
+2. `boot-progress.check()` 仍按旧设计找 stage 调用、且 `arm_init` 失败也会返回 0（假通过）——现在按当前插桩真实布局检查，任一 FAIL 即非零；
+3. bootstrap 首发构建的“预期失败”改为白名单判定（缺 pthread 归档，或未定义符号仅为终局归档补齐的 `_corecrypto_kext_start`/`_native_legacy_display_probe`），其余一律失败；
+4. `volume_root()` 在 Ubuntu 上丢掉 Windows 路径语义——改为保留调用者路径类型。
+
+## 8. 真机判读（待一次冷启动）
+
+| 显示 | 结论 |
+|---|---|
+| 蓝 + 青 + 红（行 300–307） | 已到 `arm_init`，跨过了 `common_start` 的页表/MMU 段 |
+| 蓝 + 青，无红 | 停在 B1 之后、`arm_init` 之前 |
+| 蓝，无青 | 停在 `_start` 与 `common_start` 之间 |
+| 无蓝 | 先核对部署哈希与照片判读，不断言未执行 |
+
+**红带出现也不升级为 `XNU-entry-tested`**：它只证明 `arm_init` 被进入。

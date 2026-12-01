@@ -1364,6 +1364,22 @@
         }
       ],
       "limits": "B0 and B1 only: the build carries no arm_init instrument, so nothing is claimed about arm_init, boot_args parsing, XNU entry completion or BSD; the photo is a photograph, so the identification is by position, colour order and full width, not by byte comparison"
+    },
+    {
+      "id": "m1b-arm-init-band-deploy",
+      "what": "The arm_init band build: the same B0/B1 start.s plus the early-map band moved to panel rows 300-307 in arm_init.c, compiled and linked into one image (SHA256 C7DE8DAB...), the Mach-O audit still passes for B0/B1, the QEMU control still reaches arm_vm_init and shows both beacon stores, and the image is deployed to H:/EFI/UniXNU/Payloads/kernel.macho through the gate with an external hash-named backup of the previous kernel",
+      "label": "kernel-linked",
+      "evidence": [
+        {
+          "label": "kernel-linked",
+          "path": "docs/hardware/m1b-arm-init-band-experiment.md"
+        },
+        {
+          "label": "QEMU-tested",
+          "path": "scripts/qemu-beacon-check.py"
+        }
+      ],
+      "limits": "The band is compiled and deployed; whether it appears on the panel is the pending single cold boot, and emulation says nothing about it"
     }
   ]
 }

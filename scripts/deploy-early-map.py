@@ -274,7 +274,8 @@ def main(argv: list[str] | None = None) -> int:
         f"boot argument   : {TOKEN}\n",
         encoding="utf-8")
     print(f"runbook written to {runbook}")
-    print("next: unplug, power cycle, wait 90 s, photograph the panel (expect eight red rows at the top)")
+    print("next: unplug, power cycle once, wait 120 s, photograph the whole screen "
+          "(expect the blue band at row 200, the cyan at row 202, and the red at rows 300-307)")
     return 0
 
 
