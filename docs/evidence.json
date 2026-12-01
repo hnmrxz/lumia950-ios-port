@@ -1444,6 +1444,22 @@
         }
       ],
       "limits": "Whether the red band turns magenta is the pending single cold boot; a photo cannot show whether a still-red band means the block was not reached or the mapping gate refused"
+    },
+    {
+      "id": "m1b-pre-vm-cover-handset",
+      "what": "Single cold boot of the coverage image (74FBB433...): the beacon line and the entry red band are unchanged and no magenta appears anywhere, so the coverage block did not overwrite the band; the disassembly already showed the block is present immediately before arm_vm_init, so this is not a build or injection loss",
+      "label": "hardware-tested",
+      "evidence": [
+        {
+          "label": "hardware-tested",
+          "path": "docs/hardware/m1b-pre-vm-band-result.md"
+        },
+        {
+          "label": "hardware-tested",
+          "path": "docs/hardware/m1b-handset-cover-20261201.jpg"
+        }
+      ],
+      "limits": "The photo cannot read the mapping gate: a still-red band means either the block was not reached or the gate refused to write, and no init function may be blamed until one of those is excluded"
     }
   ]
 }
