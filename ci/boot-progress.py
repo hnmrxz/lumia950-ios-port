@@ -198,8 +198,131 @@ def entry_yellow_band(row: int = 300) -> str:
         "\t\t\t\t\t\t__asm__ volatile(\"dsb sy\" ::: \"memory\");\n"
         "\t\t\t\t\t\t/* yellow band end */\n"
         "\t\t\t\t\t}\n"
-        "\t\t\t\t\t"
     ) % (row, last, row, last)
+
+
+def entry_status_segment(row: int = 300) -> str:
+    """The snapshot verdict, as 108 pixels at the start of row 300.
+
+    Row 300 starts at offset row*stride; the first 108 pixels are 432 bytes and live entirely inside relative framebuffer
+    page 316, the page the red band already proved writable. Blue means the snapshot accepted all nine pages; orange means it
+    returned but refused. This runs after the yellow band, so yellow is the completion signal and this segment the verdict.
+    """
+    return (
+        "\t\t\t\t\t{ /* snapshot status begin: 108 pixels at x0-107 of line 300, inside page 316 */\n"
+        "\t\t\t\t\t\tvolatile unsigned int *status_fb = (volatile unsigned int *)pa;\n"
+        "\t\t\t\t\t\tunsigned long status_offset = %dUL * stride;\n"
+        "\t\t\t\t\t\tunsigned long status_clean;\n"
+        "\t\t\t\t\t\tunsigned int status_value = (lumia_band_entry_valid && lumia_band_entry_count == LUMIA_BAND_PAGES) ? 0xFF0000FFu : 0xFFFF8000u;\n"
+        "\t\t\t\t\t\tint status_col;\n"
+        "\t\t\t\t\t\tfor (status_col = 0; status_col < 108; status_col++) {\n"
+        "\t\t\t\t\t\t\tstatus_fb[status_offset / 4 + status_col] = status_value;\n"
+        "\t\t\t\t\t\t}\n"
+        "\t\t\t\t\t\tfor (status_clean = status_offset & ~63UL; status_clean < status_offset + 108UL * 4; status_clean += 64) {\n"
+        "\t\t\t\t\t\t\t__asm__ volatile(\"dc civac, %%0\" :: \"r\"((unsigned long)status_fb + status_clean) : \"memory\");\n"
+        "\t\t\t\t\t\t}\n"
+        "\t\t\t\t\t\t__asm__ volatile(\"dsb sy\" ::: \"memory\");\n"
+        "\t\t\t\t\t\t/* snapshot status end */\n"
+        "\t\t\t\t\t}\n"
+        "\t\t\t\t\t"
+    ) % row
+
+
+POST_PE_CYAN = """
+	/* post-PE cyan begin: the platform expert returned. Re-walk the pages the entry band recorded and paint rows 301-307 cyan
+	 * where the mapping is still the one the band used. This sits before the early boot-argument check on purpose: no parse
+	 * call may sit between the return and this witness. No allocation, no table write, no TLB operation. */
+	{
+		uint64_t cyan_ttbr0 = 0;
+		__asm__ volatile("mrs %0, ttbr0_el1" : "=r"(cyan_ttbr0));
+		if (lumia_band_entry_valid && lumia_band_entry_count == LUMIA_BAND_PAGES &&
+		    lumia_band_entry_last > lumia_band_entry_first &&
+		    cyan_ttbr0 == lumia_band_entry_ttbr0) {
+			uint64_t cyan_delta = lumia_band_entry_delta;
+			unsigned long cyan_stride = lumia_band_entry_stride;
+			unsigned long cyan_width = lumia_band_entry_width;
+			unsigned long cyan_first = lumia_band_entry_first;
+			unsigned long cyan_last = lumia_band_entry_last;
+			int cyan_i;
+			for (cyan_i = 0; cyan_i < LUMIA_BAND_PAGES; cyan_i++) {
+				unsigned long cyan_page = lumia_band_entry_pages[cyan_i];
+				uint64_t *cyan_l1t = (uint64_t *)((cyan_ttbr0 & 0x0000FFFFFFFFF000ULL) + cyan_delta);
+				uint64_t cyan_l1e = cyan_l1t[(cyan_page >> 30) & 0x1FF];
+				uint64_t cyan_l2e = 0;
+				uint64_t cyan_l3e = 0;
+				uint64_t cyan_desc;
+				int cyan_level = lumia_band_entry_level[cyan_i];
+				if (cyan_l1e != lumia_band_entry_l1[cyan_i]) {
+					continue;
+				}
+				if (cyan_level == 2 || cyan_level == 3) {
+					uint64_t *cyan_l2t = (uint64_t *)((cyan_l1e & 0x0000FFFFFFFFF000ULL) + cyan_delta);
+					cyan_l2e = cyan_l2t[(cyan_page >> 21) & 0x1FF];
+					if (cyan_l2e != lumia_band_entry_l2[cyan_i]) {
+						continue;
+					}
+				}
+				if (cyan_level == 3) {
+					uint64_t *cyan_l3t = (uint64_t *)((cyan_l2e & 0x0000FFFFFFFFF000ULL) + cyan_delta);
+					cyan_l3e = cyan_l3t[(cyan_page >> 12) & 0x1FF];
+					if (cyan_l3e != lumia_band_entry_l3[cyan_i]) {
+						continue;
+					}
+				}
+				cyan_desc = (cyan_level == 3) ? cyan_l3e : ((cyan_level == 2) ? cyan_l2e : cyan_l1e);
+				if ((cyan_desc & 3) == 0 || (cyan_desc & (1ULL << 10)) == 0 || (cyan_desc & (1ULL << 7)) != 0) {
+					continue;
+				}
+				{
+					unsigned long cyan_start = cyan_page;
+					unsigned long cyan_end = cyan_page + 4096;
+					unsigned long piece_first = 0;
+					unsigned long piece_last = 0;
+					int cyan_row;
+					int painted = 0;
+					for (cyan_row = 1; cyan_row < 8; cyan_row++) {
+						unsigned long row_start = cyan_first + (unsigned long)cyan_row * cyan_stride;
+						unsigned long row_end = row_start + cyan_width * 4;
+						unsigned long piece_start = row_start > cyan_start ? row_start : cyan_start;
+						unsigned long piece_end = row_end < cyan_end ? row_end : cyan_end;
+						if (piece_start < piece_end && piece_start >= cyan_first && piece_end <= cyan_last) {
+							volatile unsigned int *piece = (volatile unsigned int *)piece_start;
+							unsigned long words = (piece_end - piece_start) / 4;
+							unsigned long word;
+							for (word = 0; word < words; word++) {
+								piece[word] = 0xFF00FFFFu;  /* BGRA cyan */
+							}
+							if (!painted) {
+								piece_first = piece_start;
+								piece_last = piece_end;
+								painted = 1;
+							} else {
+								if (piece_start < piece_first) {
+									piece_first = piece_start;
+								}
+								if (piece_end > piece_last) {
+									piece_last = piece_end;
+								}
+							}
+						}
+					}
+					if (painted) {
+						unsigned long clean;
+						for (clean = piece_first & ~63UL; clean < piece_last; clean += 64) {
+							__asm__ volatile("dc civac, %0" :: "r"(clean) : "memory");
+						}
+					}
+				}
+			}
+			__asm__ volatile("dsb sy" ::: "memory");
+		}
+	}
+"""
+
+
+def post_pe_cyan() -> str:
+    """The post-PE witness. It must run before the lumia-early-bar boot-argument check, not after it."""
+    return POST_PE_CYAN
 
 
 # The band covers eight rows of `stride` bytes; a page is 4096, so the rows cross pages and one page can hold the tail of one row and the head
@@ -228,9 +351,9 @@ def band_pages(row: int, stride: int = 4320, width: int = 1080, rows: int = 8) -
 
 
 PRE_VM_BAND = """
-	/* Bring-up instrument: per page, prove the mapping the entry band used is unchanged and still EL1-writable, and only then paint that
-	 * page's fragments magenta. A page that fails keeps its red. Nothing is allocated, no table is written, no TLB operation is added.
-	 * The geometry is the geometry the snapshot recorded when the band was drawn, so this block cannot drift from it. */
+	/* Bring-up instrument: per page, prove the mapping the entry band used is unchanged and still EL1-writable, and only then
+	 * paint that page's fragments magenta, rows 301-307 only. A page that fails keeps its colour. Nothing is allocated, no table is
+	 * written, no TLB operation is added. The geometry is the geometry the snapshot recorded when the band was drawn. */
 	{
 		uint64_t cover_ttbr0 = 0;
 		__asm__ volatile("mrs %0, ttbr0_el1" : "=r"(cover_ttbr0));
@@ -242,8 +365,6 @@ PRE_VM_BAND = """
 			unsigned long cover_width = lumia_band_entry_width;
 			unsigned long cover_first = lumia_band_entry_first;
 			unsigned long cover_last = lumia_band_entry_last;
-			unsigned long cover_written_first = 0;
-			unsigned long cover_written_last = 0;
 			int cover_i;
 			for (cover_i = 0; cover_i < LUMIA_BAND_PAGES; cover_i++) {
 				unsigned long cover_page = lumia_band_entry_pages[cover_i];
@@ -278,9 +399,11 @@ PRE_VM_BAND = """
 				{
 					unsigned long cover_start = cover_page;
 					unsigned long cover_end = cover_page + 4096;
+					unsigned long piece_first = 0;
+					unsigned long piece_last = 0;
 					int cover_row;
 					int painted = 0;
-					for (cover_row = 0; cover_row < 8; cover_row++) {
+					for (cover_row = 1; cover_row < 8; cover_row++) {
 						unsigned long row_start = cover_first + (unsigned long)cover_row * cover_stride;
 						unsigned long row_end = row_start + cover_width * 4;
 						unsigned long piece_start = row_start > cover_start ? row_start : cover_start;
@@ -293,35 +416,35 @@ PRE_VM_BAND = """
 								piece[word] = 0xFFFF80FFu;  /* BGRA magenta */
 							}
 							if (!painted) {
-								cover_written_first = piece_start;
-								cover_written_last = piece_end;
+								piece_first = piece_start;
+								piece_last = piece_end;
 								painted = 1;
 							} else {
-								if (piece_start < cover_written_first) {
-									cover_written_first = piece_start;
+								if (piece_start < piece_first) {
+									piece_first = piece_start;
 								}
-								if (piece_end > cover_written_last) {
-									cover_written_last = piece_end;
+								if (piece_end > piece_last) {
+									piece_last = piece_end;
 								}
 							}
 						}
 					}
+					if (painted) {
+						unsigned long clean;
+						for (clean = piece_first & ~63UL; clean < piece_last; clean += 64) {
+							__asm__ volatile("dc civac, %0" :: "r"(clean) : "memory");
+						}
+					}
 				}
 			}
-			if (cover_written_first != 0 && cover_written_last > cover_written_first) {
-				unsigned long clean;
-				for (clean = cover_written_first & ~63UL; clean < cover_written_last; clean += 64) {
-					__asm__ volatile("dc civac, %0" :: "r"(clean) : "memory");
-				}
-				__asm__ volatile("dsb sy" ::: "memory");
-			}
+			__asm__ volatile("dsb sy" ::: "memory");
 		}
 	}
 """
 
 
 def pre_vm_band() -> str:
-    """The coverage block. It covers exactly the rows the entry band recorded, which is what makes the answer readable."""
+    """The coverage block. It paints only rows 301-307, so the row-300 status segment survives."""
     return PRE_VM_BAND
 
 
@@ -697,7 +820,15 @@ def apply_to(path: Path, identity: bool = False, band_row: int = 8, gpt_selfchec
         state = "lumia_early_map_state = drawn_via_existing ? 22 : 0;"
         if state not in text:
             return False, "skipped: no band state assignment to hang the mapping snapshot on"
-        text = text.replace(state, entry_snapshot(band_row) + entry_yellow_band(band_row) + state, 1)
+        text = text.replace(state, entry_snapshot(band_row) + entry_yellow_band(band_row)
+                            + entry_status_segment(band_row) + state, 1)
+    if pre_vm_cover:
+        # The cyan witness goes between the platform call and the lumia-early-bar boot-argument check: a
+        # PE_parse_boot_argn call must not sit between PE_init_platform returning and the witness.
+        pair = PLATFORM_CALL + EARLY_BAR
+        if pair not in text:
+            return False, "skipped: no platform/early-bar pair to put the post-PE witness between"
+        text = text.replace(pair, PLATFORM_CALL + post_pe_cyan() + EARLY_BAR, 1)
     text = text.replace(BEFORE_VM_INIT, STAGE_2 + before + BEFORE_VM_INIT + marker, 1)
     for switch, call in SWITCHED_CALLS.items():
         if call not in text:
@@ -772,12 +903,12 @@ def check(path: Path, band_row: int = 8, gpt_selfcheck: bool = False, pre_vm_cov
             return False, "the pre-VM coverage block does not use the pages the entry band recorded"
         if len(band_pages(band_row)) != 9:
             return False, "the band does not cover nine pages with these panel parameters"
-        if "for (cover_row = 0; cover_row < 8; cover_row++)" not in block:
-            return False, "the pre-VM coverage block does not use the pages the entry band recorded"
+        if "for (cover_row = 1; cover_row < 8; cover_row++)" not in block:
+            return False, "the pre-VM coverage block must paint rows 301-307 only"
         if re.search(r"band_row\s*=\s*\d+", block):
             return False, "the pre-VM coverage block chooses its own row instead of covering the entry band's"
         for required in ("cover_ttbr0 == lumia_band_entry_ttbr0", "lumia_band_entry_valid", "ttbr0_el1",
-                         "dc civac", "cover_written_first", "1ULL << 10",
+                         "dc civac", "piece_first", "piece_last", "1ULL << 10",
                          "cover_l1e != lumia_band_entry_l1[cover_i]",
                          "lumia_band_entry_first", "lumia_band_entry_last",
                          "lumia_band_entry_stride", "lumia_band_entry_width",
@@ -843,6 +974,52 @@ def check(path: Path, band_row: int = 8, gpt_selfcheck: bool = False, pre_vm_cov
             return False, "the yellow band does not maintain its cache"
         if "296" in yellow or "298" in yellow:
             return False, "the yellow band must not write outside the red band's rows"
+        status_start = text.find("{ /* snapshot status begin")
+        status_end = text.find("/* snapshot status end", status_start)
+        if status_start < 0 or status_end < 0:
+            return False, "the entry band carries no snapshot status segment"
+        if not yellow_start < status_start:
+            return False, "the status segment is not after the yellow band"
+        if status_start > platform:
+            return False, "the status segment is not before the platform call"
+        status = text[status_start:text.find("}", status_end) + 1]
+        if "for (status_col = 0; status_col < 108; status_col++)" not in status:
+            return False, "the status segment is not 108 pixels wide"
+        if f"unsigned long status_offset = {band_row}UL * stride;" not in status:
+            return False, f"the status segment is not at row {band_row}"
+        if "0xFF0000FFu" not in status or "0xFFFF8000u" not in status:
+            return False, "the status segment does not carry the blue/orange verdict"
+        if "status_offset + 108UL * 4" not in status:
+            return False, "the status segment's cache cleaning does not cover exactly its 432 bytes"
+        if re.search(r"(?<![A-Za-z0-9_])(row|column)(?![A-Za-z0-9_])", status):
+            return False, "the status segment reuses the drawing loop's variables"
+        cyan_start = text.find("/* post-PE cyan begin")
+        if cyan_start < 0:
+            return False, "the post-PE cyan witness is missing"
+        early_bar = text.find('PE_parse_boot_argn("lumia-early-bar"', cyan_start)
+        if early_bar < 0:
+            return False, "the lumia-early-bar check is missing"
+        if not platform < cyan_start:
+            return False, "the post-PE witness is not after the platform call"
+        if cyan_start > early_bar:
+            return False, "the post-PE witness is after the lumia-early-bar parse call"
+        cyan = text[cyan_start:text.rindex("}", cyan_start, early_bar) + 1]
+        if "for (cyan_row = 1; cyan_row < 8; cyan_row++)" not in cyan:
+            return False, "the post-PE witness must paint rows 301-307 only"
+        if "0xFF00FFFFu" not in cyan:
+            return False, "the post-PE witness does not write the cyan value"
+        if "300" in cyan:
+            return False, "the post-PE witness must not touch row 300"
+        for required in ("cyan_ttbr0 == lumia_band_entry_ttbr0", "lumia_band_entry_valid",
+                         "cyan_l1e != lumia_band_entry_l1[cyan_i]", "dc civac",
+                         "piece_first", "piece_last", "1ULL << 10",
+                         "lumia_band_entry_first", "lumia_band_entry_last",
+                         "lumia_band_entry_stride", "lumia_band_entry_width"):
+            if required not in cyan:
+                return False, f"the post-PE witness is missing its mapping gate: {required}"
+        for forbidden in ("PE_parse_boot_argn", "kprintf", "lumia_gpt_selfcheck"):
+            if forbidden in cyan:
+                return False, f"the post-PE witness must not contain {forbidden}"
     elif "per page, prove the mapping" in text:
         return False, "the source carries the pre-VM coverage block although it was not requested"
     elif "yellow band begin" in text:

@@ -197,14 +197,11 @@ class BootProgressHookTests(unittest.TestCase):
 
     def test_the_pre_vm_cover_compares_each_page_and_paints_only_verified_ones(self):
         module = self.module
-        source = (ROOT / "build" / "local" / "xnu-arm_init.c")
-        if not source.is_file():
-            self.skipTest("the cached arm_init.c is not present")
         temporary = tempfile.mkdtemp()
         tree = pathlib.Path(temporary) / "osfmk" / "arm"
         tree.mkdir(parents=True)
         path = tree / "arm_init.c"
-        path.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        path.write_text(SAMPLE, encoding="utf-8")
         self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover", "--apply"]), 0)
         text = path.read_text(encoding="utf-8")
         # the entry side records TTBR0 and the descriptor path of each page, after the draw
@@ -213,7 +210,7 @@ class BootProgressHookTests(unittest.TestCase):
         self.assertIn("lumia_band_entry_l2[snap_index] = snap_l2e;", text)
         self.assertIn("lumia_band_entry_l3[snap_index] = snap_l3e;", text)
         self.assertIn("snap_index == LUMIA_BAND_PAGES", text)
-        # the coverage side compares the recorded descriptors, requires EL1 write, and paints per page
+        # the coverage side compares the recorded descriptors, requires EL1 write, and paints per page, rows 301-307 only
         start = text.index("per page, prove the mapping")
         block = text[start:text.index("arm_vm_init(xmaxmem, args);", start)]
         for required in ("cover_l1e != lumia_band_entry_l1[cover_i]",
@@ -222,9 +219,10 @@ class BootProgressHookTests(unittest.TestCase):
                          "cover_desc & (1ULL << 7)",
                          "cover_desc & (1ULL << 10)",
                          "0xFFFF80FFu",
-                         "cover_written_first",
+                         "piece_first",
+                         "piece_last",
                          "dc civac",
-                         "for (cover_row = 0; cover_row < 8; cover_row++)",
+                         "for (cover_row = 1; cover_row < 8; cover_row++)",
                          "lumia_band_entry_first",
                          "lumia_band_entry_last",
                          "lumia_band_entry_stride",
@@ -233,6 +231,7 @@ class BootProgressHookTests(unittest.TestCase):
             self.assertIn(required, block, f"missing {required}")
         self.assertIsNone(re.search(r"(?<![0-9])(300|307)UL", block),
                           "the coverage block must cover the recorded band, not restate its rows")
+        self.assertNotIn("300", block, "the coverage block must not write row 300")
         # the entry side computes its range from the row constant, never from the cache-cleaning loop's row
         snapshot = text[text.index("{ /* snapshot begin"):text.index("}", text.index("/* snapshot end")) + 1]
         self.assertIn("(unsigned long)pa + 300UL * stride", snapshot)
@@ -337,6 +336,49 @@ int main(void)
 	}
 	printf("valid=%%d dirty=%%lu bad=%%lu written=%%lu\n", lumia_band_entry_valid, dirty, bad,
 	       308UL * 1080UL - 300UL * 1080UL);
+	return 0;
+}
+'''
+
+
+STATUS_HARNESS = r'''
+#include <stdint.h>
+#include <stdio.h>
+#define LUMIA_BAND_PAGES 9
+static int lumia_band_entry_valid;
+static int lumia_band_entry_count;
+#if defined(_MSC_VER)
+#define STATUS_ALIGN(n) __declspec(align(n))
+#else
+#define STATUS_ALIGN(n) __attribute__((aligned(n)))
+#endif
+static STATUS_ALIGN(4096) unsigned int frame[334000];
+int main(int argc, char **argv)
+{
+	unsigned long long pa = (unsigned long long)(uintptr_t)frame;
+	unsigned long stride = 4320UL;
+	unsigned long width = 1080UL;
+	unsigned long i;
+	unsigned long blue = 0;
+	unsigned long orange = 0;
+	unsigned long dirty = 0;
+	lumia_band_entry_valid = (argc > 1 && argv[1][0] == '1') ? 1 : 0;
+	lumia_band_entry_count = lumia_band_entry_valid ? 9 : 0;
+	for (i = 0; i < 334000UL; i++) {
+		frame[i] = 0xA5A5A5A5u;
+	}
+%(block)s
+	for (i = 0; i < 108UL; i++) {
+		if (frame[300UL * 1080UL + i] == 0xFF0000FFu) { blue++; }
+		if (frame[300UL * 1080UL + i] == 0xFFFF8000u) { orange++; }
+	}
+	for (i = 0; i < 300UL * 1080UL; i++) {
+		if (frame[i] != 0xA5A5A5A5u) { dirty++; }
+	}
+	for (i = 300UL * 1080UL + 108UL; i < 334000UL; i++) {
+		if (frame[i] != 0xA5A5A5A5u) { dirty++; }
+	}
+	printf("valid=%%d blue=%%lu orange=%%lu dirty=%%lu\n", lumia_band_entry_valid, blue, orange, dirty);
 	return 0;
 }
 '''
@@ -531,6 +573,90 @@ class GeneratedSnapshotTests(unittest.TestCase):
         path.write_text(original.replace(
             "for (yellow_row = 300; yellow_row < 308; yellow_row++)",
             "for (yellow_row = 296; yellow_row < 304; yellow_row++)", 1), encoding="utf-8")
+        self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover", "--check"]), 1)
+
+    @staticmethod
+    def status(text: str) -> str:
+        start = text.index("{ /* snapshot status begin")
+        end = text.index("}", text.index("/* snapshot status end", start)) + 1
+        return text[start:end]
+
+    @staticmethod
+    def cyan(text: str) -> str:
+        start = text.index("/* post-PE cyan begin")
+        early = text.index('PE_parse_boot_argn("lumia-early-bar"', start)
+        return text[start:text.rindex("}", start, early) + 1]
+
+    def run_status(self, block: str, valid: bool) -> dict:
+        compiler = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+        if compiler is None:
+            self.skipTest("no C compiler on this host; the generated-C harness runs on the Linux CI runner")
+        work = pathlib.Path(tempfile.mkdtemp())
+        source = work / "status.c"
+        executable = work / "status"
+        local = "\n".join("" if "__asm__" in line else line for line in block.splitlines())
+        source.write_text(STATUS_HARNESS % {"block": local}, encoding="utf-8")
+        compiled = subprocess.run([compiler, "-std=c99", "-O0", "-o", str(executable), str(source)],
+                                  capture_output=True, text=True)
+        self.assertEqual(compiled.returncode, 0,
+                         "the generated status segment does not compile:\n" + compiled.stderr + "\n" + source.read_text()[:4000])
+        run = subprocess.run([str(executable), "1" if valid else "0"], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", run.stdout)}
+
+    def test_the_status_segment_is_108_pixels_inside_page_316(self):
+        text = self.injected()
+        block = self.status(text)
+        self.assertIn("for (status_col = 0; status_col < 108; status_col++)", block)
+        self.assertIn("unsigned long status_offset = 300UL * stride;", block)
+        self.assertIn("0xFF0000FFu", block)
+        self.assertIn("0xFFFF8000u", block)
+        self.assertIn("status_offset + 108UL * 4", block, "the cache cleaning must cover exactly 432 bytes")
+        self.assertLess(text.index("/* yellow band end"), text.index("/* snapshot status begin"))
+        self.assertLess(text.index("/* snapshot status begin"), text.index("PE_init_platform(FALSE, args);"))
+        accepted = self.run_status(block, True)
+        self.assertEqual(accepted["blue"], 108)
+        self.assertEqual(accepted["orange"], 0)
+        self.assertEqual(accepted["dirty"], 0)
+        refused = self.run_status(block, False)
+        self.assertEqual(refused["blue"], 0)
+        self.assertEqual(refused["orange"], 108)
+        self.assertEqual(refused["dirty"], 0)
+
+    def test_the_post_pe_witness_sits_before_the_early_bar_parse(self):
+        text = self.injected()
+        platform = text.index("PE_init_platform(FALSE, args);")
+        cyan = text.index("/* post-PE cyan begin")
+        early = text.index('PE_parse_boot_argn("lumia-early-bar"')
+        self.assertLess(platform, cyan, "the witness must follow the platform call")
+        self.assertLess(cyan, early, "the witness must precede the first boot-argument parse")
+        block = self.cyan(text)
+        self.assertIn("for (cyan_row = 1; cyan_row < 8; cyan_row++)", block)
+        self.assertIn("0xFF00FFFFu", block)
+        self.assertNotIn("300", block, "the witness must not touch row 300")
+        for required in ("cyan_ttbr0 == lumia_band_entry_ttbr0", "cyan_l1e != lumia_band_entry_l1[cyan_i]",
+                         "piece_first", "piece_last", "1ULL << 10", "1ULL << 7", "dc civac"):
+            self.assertIn(required, block, f"missing {required}")
+        for forbidden in ("PE_parse_boot_argn", "kprintf", "lumia_gpt_selfcheck"):
+            self.assertNotIn(forbidden, block)
+
+    def test_check_rejects_a_post_pe_witness_on_row_300_or_after_the_parse(self):
+        temporary = tempfile.mkdtemp()
+        tree = pathlib.Path(temporary) / "osfmk" / "arm"
+        tree.mkdir(parents=True)
+        path = tree / "arm_init.c"
+        path.write_text(SAMPLE, encoding="utf-8")
+        self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover", "--apply"]), 0)
+        self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover", "--check"]), 0)
+        original = path.read_text(encoding="utf-8")
+        path.write_text(original.replace("for (cyan_row = 1; cyan_row < 8; cyan_row++)",
+                                         "for (cyan_row = 0; cyan_row < 7; cyan_row++)", 1), encoding="utf-8")
+        self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover", "--check"]), 1)
+        path.write_text(original.replace("0xFF00FFFFu", "0xFFFF80FFu", 1), encoding="utf-8")
+        self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover", "--check"]), 1)
+        block = self.cyan(original)
+        moved = original.replace(block, "", 1) + block
+        path.write_text(moved, encoding="utf-8")
         self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover", "--check"]), 1)
 
 
