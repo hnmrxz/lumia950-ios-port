@@ -180,6 +180,37 @@ class BootProgressHookTests(unittest.TestCase):
         self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--check"]), 0)
         self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--gpt-selfcheck", "--check"]), 1)
 
+    def test_the_pre_vm_band_checks_the_mapping_and_allocates_nothing(self):
+        """The block before arm_vm_init() must read the current tables, draw only when every page is valid identity, and modify nothing."""
+        module = self.module
+        source = (ROOT / "build" / "local" / "xnu-arm_init.c")
+        if not source.is_file():
+            self.skipTest("the cached arm_init.c is not present")
+        temporary = tempfile.mkdtemp()
+        tree = pathlib.Path(temporary) / "osfmk" / "arm"
+        tree.mkdir(parents=True)
+        path = tree / "arm_init.c"
+        path.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--pre-vm-row", "310", "--apply"]), 0)
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("band_row = 310;", text)
+        self.assertIn("0xFFFF80FFu", text)
+        self.assertIn("ttbr0_el1", text)
+        self.assertIn("1ULL << 10", text, "the AF bit is part of the check")
+        self.assertIn("band_mapped", text)
+        self.assertIn("dc civac", text)
+        self.assertLess(text.index("the last point before arm_vm_init"), text.index("arm_vm_init(xmaxmem, args);"))
+        start = text.index("the last point before arm_vm_init")
+        block = text[start:text.index("arm_vm_init(xmaxmem, args);")]
+        self.assertNotIn("kprintf", block)
+        self.assertNotIn("PE_parse_boot_argn", block)
+        import re as _re
+        for table in ("band_l1", "band_l2", "band_l3"):
+            self.assertIsNone(_re.search(rf"{table}\[[^\]]*\]\s*=", block), f"the block must not modify {table}")
+        self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--pre-vm-row", "310", "--check"]), 0)
+        # the same tree judged without the pre-VM request must fail: the set is checked, not just presence
+        self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--check"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

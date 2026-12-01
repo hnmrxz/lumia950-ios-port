@@ -70,6 +70,83 @@ AFTER_CONSOLE = (
 # is what faults. Any text from the kernel therefore has to wait until after arm_vm_init, which is why the first kernel line in
 # this port is the one in bsd_init.
 
+# The pre-VM band: a second witness immediately before arm_vm_init(). It does not assume the early mapping that EARLY_MAP installed is still
+# valid; it walks the current TTBR0 tables, requires every page the band touches to be a valid descriptor with AF set and to map the same physical
+# page (identity), and only then writes. It allocates nothing, modifies no table and calls nothing. The colour is orange, distinct from the
+# loader's green, B0's blue, B1's cyan and the entry band's red; the rows sit below the entry band.
+PRE_VM_BAND = """
+	/* Bring-up instrument: the last point before arm_vm_init(). Read-only mapping check, then one band. */
+	{
+		uint64_t band_pa = (uint64_t)args->Video.v_baseAddr;
+		unsigned long band_stride = (unsigned long)args->Video.v_rowBytes;
+		unsigned long band_width = (unsigned long)args->Video.v_width;
+		unsigned long band_height = (unsigned long)args->Video.v_height;
+		uint64_t band_delta = (uint64_t)args->virtBase - (uint64_t)args->physBase;
+		unsigned long band_row = __ROW__;
+		uint64_t band_ttbr0 = 0;
+		if (band_pa != 0 && band_stride != 0 && band_width != 0 && band_height > band_row + 8) {
+			unsigned long band_first = (unsigned long)band_pa + band_row * band_stride;
+			unsigned long band_last = (unsigned long)band_pa + (band_row + 7) * band_stride + band_width * 4 - 1;
+			unsigned long band_page;
+			int band_mapped = 1;
+			__asm__ volatile("mrs %0, ttbr0_el1" : "=r"(band_ttbr0));
+			for (band_page = band_first & ~4095UL; band_page <= (band_last & ~4095UL); band_page += 4096) {
+				uint64_t *band_l1 = (uint64_t *)((band_ttbr0 & 0x0000FFFFFFFFF000ULL) + band_delta);
+				uint64_t band_l1e = band_l1[(band_page >> 30) & 0x1FF];
+				if ((band_l1e & 3) == 1) {
+					if ((band_l1e & 0x0000FFFFC0000000ULL) != (uint64_t)(band_page & 0xC0000000ULL) ||
+					    (band_l1e & (1ULL << 10)) == 0) {
+						band_mapped = 0;
+					}
+				} else if ((band_l1e & 3) == 3) {
+					uint64_t *band_l2 = (uint64_t *)((band_l1e & 0x0000FFFFFFFFF000ULL) + band_delta);
+					uint64_t band_l2e = band_l2[(band_page >> 21) & 0x1FF];
+					if ((band_l2e & 3) == 1) {
+						if ((band_l2e & 0x0000FFFFFFE00000ULL) != (uint64_t)(band_page & 0xFFE00000ULL) ||
+						    (band_l2e & (1ULL << 10)) == 0) {
+							band_mapped = 0;
+						}
+					} else if ((band_l2e & 3) == 3) {
+						uint64_t *band_l3 = (uint64_t *)((band_l2e & 0x0000FFFFFFFFF000ULL) + band_delta);
+						uint64_t band_l3e = band_l3[(band_page >> 12) & 0x1FF];
+						if ((band_l3e & 3) != 3 || (band_l3e & (1ULL << 10)) == 0 ||
+						    (band_l3e & 0x0000FFFFFFFFF000ULL) != (uint64_t)(band_page & 0x0000FFFFFFFFF000ULL)) {
+							band_mapped = 0;
+						}
+					} else {
+						band_mapped = 0;
+					}
+				} else {
+					band_mapped = 0;
+				}
+				if (!band_mapped) {
+					break;
+				}
+			}
+			if (band_mapped) {
+				volatile unsigned int *band_fb = (volatile unsigned int *)band_first;
+				unsigned long band_r;
+				unsigned long band_c;
+				for (band_r = 0; band_r < 8; band_r++) {
+					for (band_c = 0; band_c < band_width; band_c++) {
+						band_fb[(band_r * band_stride) / 4 + band_c] = 0xFFFF80FFu;  /* BGRA orange */
+					}
+				}
+				for (band_r = (band_row * band_stride) / 64; band_r < ((band_row + 8) * band_stride) / 64; band_r++) {
+					unsigned long band_address = (unsigned long)band_pa + band_r * 64;
+					__asm__ volatile("dc civac, %0" :: "r"(band_address) : "memory");
+				}
+				__asm__ volatile("dsb sy" ::: "memory");
+			}
+		}
+	}
+"""
+
+
+def pre_vm_band(row: int) -> str:
+    """The block with the row filled in, outside any boot argument: this is a build-time experiment choice."""
+    return PRE_VM_BAND.replace("__ROW__", str(row))
+
 BEFORE_VM_INIT = "\tarm_vm_init(xmaxmem, args);\n"
 
 # Text from the kernel has to wait until the VM work is done: a kprintf right after PE_init_platform() faulted at SP1 before VM
@@ -372,7 +449,8 @@ def retarget_band(text: str, row: int) -> str:
     return text
 
 
-def apply_to(path: Path, identity: bool = False, band_row: int = 8, gpt_selfcheck: bool = False) -> tuple[bool, str]:
+def apply_to(path: Path, identity: bool = False, band_row: int = 8, gpt_selfcheck: bool = False,
+             pre_vm_row: int = 0) -> tuple[bool, str]:
     text = path.read_text(encoding="utf-8", errors="replace")
     if MARKER in text:
         return True, "already carries the calls"
@@ -415,7 +493,8 @@ def apply_to(path: Path, identity: bool = False, band_row: int = 8, gpt_selfchec
             anchor = "#include <arm/pmap.h>\n"
             text = text.replace(anchor, anchor + BSD_INCLUDE, 1)
     marker = AFTER_VM_INIT_MARKER + (GPT_SELFCHECK_MARKER if gpt_selfcheck else "")
-    text = text.replace(BEFORE_VM_INIT, STAGE_2 + BEFORE_VM_INIT + marker, 1)
+    before = pre_vm_band(pre_vm_row) if pre_vm_row else ""
+    text = text.replace(BEFORE_VM_INIT, STAGE_2 + before + BEFORE_VM_INIT + marker, 1)
     for switch, call in SWITCHED_CALLS.items():
         if call not in text:
             continue
@@ -431,7 +510,7 @@ def apply_to(path: Path, identity: bool = False, band_row: int = 8, gpt_selfchec
     return True, f"patched (band rows {band_row}..{band_row + 7})"
 
 
-def check(path: Path, band_row: int = 8, gpt_selfcheck: bool = False) -> tuple[bool, str]:
+def check(path: Path, band_row: int = 8, gpt_selfcheck: bool = False, pre_vm_row: int = 0) -> tuple[bool, str]:
     """Verify the instrument the injector now writes, in the place it writes it.
 
     The old check looked for stage calls that no longer exist (the pre-VM stage was withdrawn because the framebuffer has no mapping there), so it
@@ -475,6 +554,30 @@ def check(path: Path, band_row: int = 8, gpt_selfcheck: bool = False) -> tuple[b
     vm = text.find("arm_vm_init(xmaxmem, args);")
     if vm >= 0 and text.find("lumia_early_map_state") > vm:
         return False, "the band block landed after arm_vm_init"
+    if pre_vm_row:
+        start = text.find("the last point before arm_vm_init")
+        if start < 0:
+            return False, "the pre-VM band block is missing"
+        end = text.find("arm_vm_init(xmaxmem, args);", start)
+        if end < 0:
+            return False, "the pre-VM band is not immediately before the arm_vm_init call"
+        block = text[start:end]
+        if "0xFFFF80FFu" not in block:
+            return False, "the pre-VM band does not write the orange value"
+        if f"band_row = {pre_vm_row};" not in block:
+            return False, f"the pre-VM band is not at row {pre_vm_row}"
+        for required in ("ttbr0_el1", "dc civac", "band_mapped", "1ULL << 10"):
+            if required not in block:
+                return False, f"the pre-VM band is missing its mapping check: {required}"
+        for forbidden in ("kprintf", "PE_parse_boot_argn", "lumia_gpt_selfcheck"):
+            if forbidden in block:
+                return False, f"the pre-VM band must not contain {forbidden}"
+        # a table write looks like an assignment through the table pointer, not like reading a descriptor from it
+        for table in ("band_l1", "band_l2", "band_l3"):
+            if re.search(rf"{table}\[[^\]]*\]\s*=", block):
+                return False, f"the pre-VM band must not modify {table}"
+    elif "the last point before arm_vm_init" in text:
+        return False, "the source carries the pre-VM band although none was requested"
     if "arm_vm_init returned" not in text:
         return False, "missing the after-VM marker"
     has_gpt = "lumia_gpt_selfcheck" in text
@@ -518,6 +621,9 @@ def main(argv: list[str] | None = None) -> int:
                              "loader's green block (rows 0-119) and away from the B0/B1 beacons (rows 200/202)")
     parser.add_argument("--identity", action="store_true",
                         help="also emit the identity-map probe (draws only if TTBR0 maps the panel identity)")
+    parser.add_argument("--pre-vm-row", type=int, default=0,
+                        help="also inject the pre-VM band at this row (0 = off). It walks the current TTBR0 tables and draws only when every "
+                             "page it touches is valid, readable identity with AF set")
     parser.add_argument("--gpt-selfcheck", action="store_true",
                         help="also inject the GPT self check; off by default, because it needs its own provider and an "
                              "arm_init experiment must not fail to link over an unrelated parser")
@@ -540,8 +646,8 @@ def main(argv: list[str] | None = None) -> int:
             ok, message = apply_bsd(path, args.band_row) if args.apply else check_bsd(path, args.band_row)
         else:
             ok, message = (apply_to(path, identity=args.identity, band_row=args.band_row,
-                                    gpt_selfcheck=args.gpt_selfcheck)
-                           if args.apply else check(path, args.band_row, args.gpt_selfcheck))
+                                    gpt_selfcheck=args.gpt_selfcheck, pre_vm_row=args.pre_vm_row)
+                           if args.apply else check(path, args.band_row, args.gpt_selfcheck, args.pre_vm_row))
         if ok:
             print(f"ok   {path}: {message}")
             patched += 1
