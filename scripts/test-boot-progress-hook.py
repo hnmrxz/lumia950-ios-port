@@ -304,6 +304,44 @@ int main(void)
 '''
 
 
+YELLOW_HARNESS = r'''
+#include <stdint.h>
+#include <stdio.h>
+#define LUMIA_BAND_PAGES 9
+/* the witness must not depend on the snapshot's verdict */
+static int lumia_band_entry_valid = 0;
+static unsigned long lumia_band_entry_first;
+static unsigned long lumia_band_entry_last;
+
+int main(void)
+{
+	static unsigned int frame[334000];
+	unsigned long long pa = (unsigned long long)(uintptr_t)frame;
+	unsigned long stride = 4320UL;
+	unsigned long width = 1080UL;
+	unsigned long i;
+	unsigned long dirty = 0;
+	unsigned long bad = 0;
+	for (i = 0; i < 334000UL; i++) {
+		frame[i] = 0xA5A5A5A5u;
+	}
+%(block)s
+	for (i = 0; i < 300UL * 1080UL; i++) {
+		if (frame[i] != 0xA5A5A5A5u) { dirty++; }
+	}
+	for (i = 300UL * 1080UL; i < 308UL * 1080UL; i++) {
+		if (frame[i] != 0xFFFFFF00u) { bad++; }
+	}
+	for (i = 308UL * 1080UL; i < 334000UL; i++) {
+		if (frame[i] != 0xA5A5A5A5u) { dirty++; }
+	}
+	printf("valid=%%d dirty=%%lu bad=%%lu written=%%lu\n", lumia_band_entry_valid, dirty, bad,
+	       308UL * 1080UL - 300UL * 1080UL);
+	return 0;
+}
+'''
+
+
 class GeneratedSnapshotTests(unittest.TestCase):
     """The snapshot block is judged as generated C, with the page table it walks built by the test."""
 
@@ -412,6 +450,85 @@ class GeneratedSnapshotTests(unittest.TestCase):
     def test_the_generated_snapshot_rejects_a_page_without_af(self):
         values = self.run_generated(self.snapshot(self.injected()), preamble="lumia_tables[2][320] &= ~(1ULL << 10);")
         self.assertEqual(values["valid"], 0)
+
+    # The yellow completion witness: it runs after the snapshot and must write exactly the red band's rows, through the same
+    # base/stride, with its own loop variables. This harness compiles the generated block against a plain word buffer: the
+    # buffer is the "framebuffer", so a write outside the eight rows shows up as a dirty sentinel.
+    @staticmethod
+    def yellow(text: str) -> str:
+        start = text.index("{ /* yellow band begin")
+        end = text.index("}", text.index("/* yellow band end", start)) + 1
+        return text[start:end]
+
+    def run_yellow(self, block: str) -> dict:
+        compiler = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+        if compiler is None:
+            self.skipTest("no C compiler on this host; the generated-C harness runs on the Linux CI runner")
+        work = pathlib.Path(tempfile.mkdtemp())
+        source = work / "yellow.c"
+        executable = work / "yellow"
+        source.write_text(YELLOW_HARNESS % {"block": block}, encoding="utf-8")
+        compiled = subprocess.run([compiler, "-std=c99", "-O0", "-o", str(executable), str(source)],
+                                  capture_output=True, text=True)
+        self.assertEqual(compiled.returncode, 0,
+                         "the generated yellow band does not compile:\n" + compiled.stderr + "\n" + source.read_text()[:4000])
+        run = subprocess.run([str(executable)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", run.stdout)}
+
+    def test_the_generated_yellow_band_writes_only_the_red_band_rows(self):
+        text = self.injected()
+        block = self.yellow(text)
+        # the same rows, the same value, and no reuse of the variables the red band's loops leave behind
+        self.assertIn("for (yellow_row = 300; yellow_row < 308; yellow_row++)", block)
+        self.assertIn("for (yellow_col = 0; yellow_col < width; yellow_col++)", block)
+        self.assertIn("for (yellow_clean = (300 * stride) / 64; yellow_clean < (308 * stride) / 64; yellow_clean++)", block)
+        self.assertIn("0xFFFFFF00u", block)
+        self.assertIsNone(re.search(r"(?<![A-Za-z0-9_])(row|column)(?![A-Za-z0-9_])", block))
+        values = self.run_yellow(block)
+        self.assertEqual(values["dirty"], 0, "nothing outside rows 300..307 may change")
+        self.assertEqual(values["bad"], 0, "every word of the eight rows must be the yellow value")
+        self.assertEqual(values["written"], 8 * 1080)
+        self.assertEqual(values["valid"], 0, "the witness runs even with lumia_band_entry_valid at zero")
+
+    def test_the_yellow_band_follows_the_snapshot_and_precedes_the_platform_call(self):
+        text = self.injected()
+        snapshot_end = text.index("/* snapshot end")
+        yellow = text.index("{ /* yellow band begin")
+        platform = text.index("PE_init_platform(FALSE, args);")
+        vm = text.index("arm_vm_init(xmaxmem, args);")
+        self.assertLess(snapshot_end, yellow, "the yellow band has to be after the whole snapshot block")
+        self.assertLess(yellow, platform, "and before the platform call, not after it")
+        self.assertLess(platform, vm)
+        block = self.yellow(text)
+        self.assertNotIn("if (", block, "the yellow band must be unconditional")
+        self.assertNotIn("lumia_band_entry_valid", block)
+        self.assertNotIn("snap_", block)
+        for forbidden in ("296", "298"):
+            self.assertNotIn(forbidden, block, "the witness must not touch rows outside 300..307")
+
+    def test_check_rejects_a_yellow_band_that_reuses_row_or_moves(self):
+        source = ROOT / "build" / "local" / "xnu-arm_init.c"
+        if not source.is_file():
+            self.skipTest("the cached arm_init.c is not present")
+        temporary = tempfile.mkdtemp()
+        tree = pathlib.Path(temporary) / "osfmk" / "arm"
+        tree.mkdir(parents=True)
+        path = tree / "arm_init.c"
+        path.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover", "--apply"]), 0)
+        self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover", "--check"]), 0)
+        original = path.read_text(encoding="utf-8")
+        # the 7451F8FD shape, now in the witness: the drawing and cleaning loops share one variable
+        path.write_text(original.replace(
+            "for (yellow_row = 300; yellow_row < 308; yellow_row++)",
+            "for (row = 300; row < 308; row++)", 1), encoding="utf-8")
+        self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover", "--check"]), 1)
+        # a witness on another row is not the red band's row
+        path.write_text(original.replace(
+            "for (yellow_row = 300; yellow_row < 308; yellow_row++)",
+            "for (yellow_row = 296; yellow_row < 304; yellow_row++)", 1), encoding="utf-8")
+        self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover", "--check"]), 1)
 
 
 if __name__ == "__main__":

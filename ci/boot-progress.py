@@ -165,8 +165,41 @@ def entry_snapshot(row: int = 300) -> str:
         "\t\t\t\t\t\t}\n"
         "\t\t\t\t\t\t/* snapshot end */\n"
         "\t\t\t\t\t}\n"
-        "\t\t\t\t\t"
     ) % (row, last, row, last, row, last)
+
+
+def entry_yellow_band(row: int = 300) -> str:
+    """The yellow band: an unconditional witness that the snapshot block returned.
+
+    It is emitted after the snapshot's closing brace and before the state assignment, so it runs whether the snapshot
+    accepted the range or refused it; a fault inside the snapshot stops execution before this block. It writes exactly the
+    rows the red band used, through the same mapping, and it uses its own loop variables: `row` is 20790 after the red band's
+    cache-cleaning loop, and reusing it was the 7451F8FD defect.
+
+    No new page is touched: rows 300..307 cover the same nine 4 KiB pages the red band proved writable, at the same base,
+    stride and width. The cache cleaning covers exactly the bytes this loop writes (here stride == width * 4, so the eight
+    rows are contiguous).
+    """
+    last = row + 8
+    return (
+        "\t\t\t\t\t{ /* yellow band begin: the snapshot returned; draw unconditionally through the same band mapping */\n"
+        "\t\t\t\t\t\tvolatile unsigned int *yellow_fb = (volatile unsigned int *)pa;\n"
+        "\t\t\t\t\t\tunsigned long yellow_row;\n"
+        "\t\t\t\t\t\tunsigned long yellow_col;\n"
+        "\t\t\t\t\t\tunsigned long yellow_clean;\n"
+        "\t\t\t\t\t\tfor (yellow_row = %d; yellow_row < %d; yellow_row++) {\n"
+        "\t\t\t\t\t\t\tfor (yellow_col = 0; yellow_col < width; yellow_col++) {\n"
+        "\t\t\t\t\t\t\t\tyellow_fb[(yellow_row * stride) / 4 + yellow_col] = 0xFFFFFF00u; /* BGRA yellow */\n"
+        "\t\t\t\t\t\t\t}\n"
+        "\t\t\t\t\t\t}\n"
+        "\t\t\t\t\t\tfor (yellow_clean = (%d * stride) / 64; yellow_clean < (%d * stride) / 64; yellow_clean++) {\n"
+        "\t\t\t\t\t\t\t__asm__ volatile(\"dc civac, %%0\" :: \"r\"((unsigned long)yellow_fb + yellow_clean * 64) : \"memory\");\n"
+        "\t\t\t\t\t\t}\n"
+        "\t\t\t\t\t\t__asm__ volatile(\"dsb sy\" ::: \"memory\");\n"
+        "\t\t\t\t\t\t/* yellow band end */\n"
+        "\t\t\t\t\t}\n"
+        "\t\t\t\t\t"
+    ) % (row, last, row, last)
 
 
 # The band covers eight rows of `stride` bytes; a page is 4096, so the rows cross pages and one page can hold the tail of one row and the head
@@ -664,7 +697,7 @@ def apply_to(path: Path, identity: bool = False, band_row: int = 8, gpt_selfchec
         state = "lumia_early_map_state = drawn_via_existing ? 22 : 0;"
         if state not in text:
             return False, "skipped: no band state assignment to hang the mapping snapshot on"
-        text = text.replace(state, entry_snapshot(band_row) + state, 1)
+        text = text.replace(state, entry_snapshot(band_row) + entry_yellow_band(band_row) + state, 1)
     text = text.replace(BEFORE_VM_INIT, STAGE_2 + before + BEFORE_VM_INIT + marker, 1)
     for switch, call in SWITCHED_CALLS.items():
         if call not in text:
@@ -784,8 +817,36 @@ def check(path: Path, band_row: int = 8, gpt_selfcheck: bool = False, pre_vm_cov
                          "lumia_band_entry_width = width"):
             if required not in snap:
                 return False, f"the snapshot is missing its integrity rule: {required}"
+        yellow_start = text.find("{ /* yellow band begin")
+        yellow_end = text.find("/* yellow band end", yellow_start)
+        if yellow_start < 0 or yellow_end < 0:
+            return False, "the entry band carries no yellow completion witness"
+        if not snap_start < yellow_start:
+            return False, "the yellow band is not after the snapshot"
+        if platform < 0 or yellow_start > platform:
+            return False, "the yellow band is not before the platform call"
+        yellow = text[yellow_start:text.find("}", yellow_end) + 1]
+        if f"for (yellow_row = {band_row}; yellow_row < {band_row + 8}; yellow_row++)" not in yellow:
+            return False, f"the yellow band is not drawn at rows {band_row}..{band_row + 7}"
+        if (f"for (yellow_clean = ({band_row} * stride) / 64; "
+                f"yellow_clean < ({band_row + 8} * stride) / 64; yellow_clean++)") not in yellow:
+            return False, "the yellow band's cache cleaning does not follow its rows"
+        if "0xFFFFFF00u" not in yellow:
+            return False, "the yellow band does not write the yellow value"
+        if re.search(r"(?<![A-Za-z0-9_])(row|column)(?![A-Za-z0-9_])", yellow):
+            return False, "the yellow band reuses the drawing loop's variables"
+        if "lumia_band_entry_valid" in yellow or "snap_" in yellow:
+            return False, "the yellow band is gated on the snapshot result"
+        if "if (" in yellow:
+            return False, "the yellow band must be unconditional"
+        if "dc civac" not in yellow or "dsb sy" not in yellow:
+            return False, "the yellow band does not maintain its cache"
+        if "296" in yellow or "298" in yellow:
+            return False, "the yellow band must not write outside the red band's rows"
     elif "per page, prove the mapping" in text:
         return False, "the source carries the pre-VM coverage block although it was not requested"
+    elif "yellow band begin" in text:
+        return False, "the source carries the yellow band although it was not requested"
     if "arm_vm_init returned" not in text:
         return False, "missing the after-VM marker"
     has_gpt = "lumia_gpt_selfcheck" in text
