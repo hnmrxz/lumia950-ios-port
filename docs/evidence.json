@@ -1380,6 +1380,22 @@
         }
       ],
       "limits": "The band is compiled and deployed; whether it appears on the panel is the pending single cold boot, and emulation says nothing about it"
+    },
+    {
+      "id": "m1b-arm-init-band-handset",
+      "what": "Single cold boot of the C7DE8DAB... image on the Lumia 950: below the loader green block the photo shows the blue/cyan beacon line at panel rows ~200/202 and, separately, a full-width red band whose rows measure ~300-307, the arm_init witness injected before PE_init_platform; the menu log still shows the B0 entry words, so the hand-off went to this image",
+      "label": "hardware-tested",
+      "evidence": [
+        {
+          "label": "hardware-tested",
+          "path": "docs/hardware/m1b-arm-init-band-result.md"
+        },
+        {
+          "label": "hardware-tested",
+          "path": "docs/hardware/m1b-handset-b0b1-arminit-20261201.jpg"
+        }
+      ],
+      "limits": "Proves execution entered arm_init and reached the band block before PE_init_platform; says nothing about PE_init_platform itself, arm_vm_init, boot_args parsing or BSD, and the identification is photographic (position, colour, width)"
     }
   ]
 }
