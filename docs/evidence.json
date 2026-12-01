@@ -1504,6 +1504,22 @@
         }
       ],
       "limits": "Proves the generated diagnostic code computes and checks the right range; it is not evidence that the kernel reaches the coverage block, and the harness builds only the snapshot block, not arm_init.c"
+    },
+    {
+      "id": "m1b-per-page-cover-fix-deploy",
+      "what": "The fixed per-page coverage image (aab3d27c..., built from 753276b in run 46596326646): the entry snapshot derives its range from the band row constants (300UL/307UL), requires a nine-page span, requires the walk cursor to pass the last page, rejects a level-0 page and requires valid+AF+EL1-writable identity descriptors; the coverage block paints only the geometry the snapshot recorded; arm-init-after.c hashes 852c559f..., the generated block contains no `row`, the disassembly shows mov #0x12c / #0x133 and the 0x403 test before the arm_vm_init call, the B0/B1 audit passes, and the same hash under QEMU stops at _arm_vm_init+0x0; deployed through the gate with a hash-named 7451f8fd backup",
+      "label": "kernel-linked",
+      "evidence": [
+        {
+          "label": "kernel-linked",
+          "path": "docs/hardware/m1b-pre-vm-band-experiment.md"
+        },
+        {
+          "label": "QEMU-tested",
+          "path": "scripts/qemu-beacon-check.py"
+        }
+      ],
+      "limits": "Rows 0x4d2f00 and 0x4d50c0 sit below QEMU's RAM base, so B0/B1 memory is explicitly not observable there and emulation says nothing about the handset framebuffer mapping; whether the coverage block paints is pending one cold boot"
     }
   ]
 }

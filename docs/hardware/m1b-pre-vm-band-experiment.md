@@ -209,3 +209,24 @@ kprintf/串口、`PE_parse_boot_argn` 新调用、GIC/GPU/SDHCI/存储、GPT 自
 
 - 主 CI 的 `xnu-entry-qemu` 任务为 **skipped**；同 SHA 的 QEMU 结果来自实验记录，不能表述为"主 CI 自动执行并通过了 QEMU 任务"。
 - 快照修复只让仪器可用，**不构成**任何 pre-VM 正向证据；在拿到有效品红照片之前，不进入 skip/bisect。
+
+### 构建与部署（round 4，2026-12-01）
+
+| 项 | 值 |
+|---|---|
+| XNU beacon 运行 | 46596326646 **success**（提交 `753276b`） |
+| 主 CI 运行 | 46596287269 **success**（`validate` 1m14s，含新增的生成 C 快照测试） |
+| 内核 SHA256 | **`aab3d27c914730377c026c19546e41a98e007d5b48439622b34b7e39fdd1903e`** |
+| `arm_init.c` SHA256 | `852c559fc123d459f98dffd4f85901176faca8f5491a0d4409574babfdae6cb6` |
+| 快照生成代码 | 第 581 行起；`+ 300UL * stride`、`+ 307UL * stride + width * 4`；块内无 `row` 变量 |
+| 反汇编 | 从 `0xfffffff0079ebfe0` 起：`mov w10, #0x12c`、`mov w17, #0x133`、`and x10, x10, #0xfffffffffffff000`、`tst …, #0x403`；`arm_vm_init` 调用在 `0xfffffff0079ec960`，位于快照与覆盖块之后 |
+| B0/B1 审计 | **PASS**（`start.s` `20014911…` 未变） |
+| 同 SHA QEMU | 停在 `_arm_vm_init+0x0`；行地址 `0x4d2f00`/`0x4d50c0` 低于 QEMU RAM base `0x40000000`，工具明确报告"不可观测"，因此**不能**把这两行当作 B0/B1 内存证据 |
+| 部署 | `H:\EFI\UniXNU\Payloads\kernel.macho` = `aab3d27c…`，写后哈希一致 |
+| 备份 | `D:\lumia950-backup\pp3-20261201T072229Z\kernel.macho.7451f8fd1652.before`（= `7451F8FD…` 回退基线） |
+| 未写 | ADT `B2A6F000…`、`unixnu.toml` `D0849F0C…`、`BOOTAA64.EFI` `9D9311B3…`（部署前后一致） |
+
+### 真机测试（待一次冷启动）
+
+安全弹出 R:/H: → 关机 → 开机一次 → 等待 120 秒 → 拍整屏。判读仍按上面的表格；
+**在获得有效正向 pre-VM 证据之前，不进入 skip/bisect，不推进 eMMC GPT 或 APFS。**
