@@ -1428,6 +1428,22 @@
         }
       ],
       "limits": "Result B of the agreed table: the photo cannot distinguish execution stopping before the block from the block refusing to draw because a page is not valid identity with AF; neither PE_init_platform, arm_vm_init, boot_args nor BSD is proven, and no particular init function may be blamed yet"
+    },
+    {
+      "id": "m1b-pre-vm-cover-deploy",
+      "what": "Coverage discriminator: the pre-VM block now overwrites the entry band's own rows 300-307 in magenta, gated on the TTBR0 and byte range the entry band recorded still being the mapping in force and on every page still being valid identity with AF set; the image (SHA256 74FBB433...) compiles, the B0/B1 audit passes, the QEMU control at the same hash reaches arm_vm_init, and it is deployed through the gate with an external hash-named backup",
+      "label": "kernel-linked",
+      "evidence": [
+        {
+          "label": "kernel-linked",
+          "path": "docs/hardware/m1b-pre-vm-band-experiment.md"
+        },
+        {
+          "label": "QEMU-tested",
+          "path": "scripts/qemu-beacon-check.py"
+        }
+      ],
+      "limits": "Whether the red band turns magenta is the pending single cold boot; a photo cannot show whether a still-red band means the block was not reached or the mapping gate refused"
     }
   ]
 }
