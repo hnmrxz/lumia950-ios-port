@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 import tempfile
 import pathlib
@@ -180,8 +181,8 @@ class BootProgressHookTests(unittest.TestCase):
         self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--check"]), 0)
         self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--gpt-selfcheck", "--check"]), 1)
 
-    def test_the_pre_vm_band_checks_the_mapping_and_allocates_nothing(self):
-        """The block before arm_vm_init() must read the current tables, draw only when every page is valid identity, and modify nothing."""
+    def test_the_pre_vm_cover_uses_the_entry_rows_behind_a_mapping_gate(self):
+        """The coverage block must overwrite the entry band's own rows, and only when the mapping it recorded is still in force."""
         module = self.module
         source = (ROOT / "build" / "local" / "xnu-arm_init.c")
         if not source.is_file():
@@ -191,24 +192,26 @@ class BootProgressHookTests(unittest.TestCase):
         tree.mkdir(parents=True)
         path = tree / "arm_init.c"
         path.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
-        self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--pre-vm-row", "310", "--apply"]), 0)
+        self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover", "--apply"]), 0)
         text = path.read_text(encoding="utf-8")
-        self.assertIn("band_row = 310;", text)
-        self.assertIn("0xFFFF80FFu", text)
-        self.assertIn("ttbr0_el1", text)
-        self.assertIn("1ULL << 10", text, "the AF bit is part of the check")
-        self.assertIn("band_mapped", text)
-        self.assertIn("dc civac", text)
-        self.assertLess(text.index("the last point before arm_vm_init"), text.index("arm_vm_init(xmaxmem, args);"))
-        start = text.index("the last point before arm_vm_init")
-        block = text[start:text.index("arm_vm_init(xmaxmem, args);")]
-        self.assertNotIn("kprintf", block)
-        self.assertNotIn("PE_parse_boot_argn", block)
-        import re as _re
-        for table in ("band_l1", "band_l2", "band_l3"):
-            self.assertIsNone(_re.search(rf"{table}\[[^\]]*\]\s*=", block), f"the block must not modify {table}")
-        self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--pre-vm-row", "310", "--check"]), 0)
-        # the same tree judged without the pre-VM request must fail: the set is checked, not just presence
+        # the entry side records what the coverage side compares against
+        self.assertIn("lumia_band_entry_ttbr0 = ttbr0;", text)
+        self.assertIn("lumia_band_entry_first = (unsigned long)pa + band_row * stride;", text)
+        self.assertIn("lumia_band_entry_last = (unsigned long)pa + (band_row + 7) * stride + width * 4 - 1;", text)
+        # the coverage side covers those rows, not a row of its own
+        start = text.index("overwrite the entry band")
+        block = text[start:text.index("arm_vm_init(xmaxmem, args);", start)]
+        self.assertIn("0xFFFF80FFu", block)
+        self.assertIn("lumia_band_entry_first", block)
+        self.assertIn("lumia_band_entry_last", block)
+        self.assertIsNone(re.search(r"band_row\s*=\s*\d+", block), "the block must not choose its own row")
+        for required in ("band_ttbr0 == lumia_band_entry_ttbr0", "lumia_band_entry_valid", "ttbr0_el1", "dc civac",
+                         "band_mapped", "1ULL << 10"):
+            self.assertIn(required, block)
+        for forbidden in ("kprintf", "PE_parse_boot_argn", "lumia_gpt_selfcheck"):
+            self.assertNotIn(forbidden, block)
+        self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover", "--check"]), 0)
+        # a tree carrying the block fails when it was not requested, and the coverage is judged against the entry rows
         self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--check"]), 1)
 
 

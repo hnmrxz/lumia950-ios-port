@@ -63,3 +63,7 @@ bl   _arm_vm_init         ; 紧接着就是 VM 调用（0xfffffff0079ec6f8）
 1. **判别实验**：把 pre-VM 标记改为"无条件覆盖行 300–307 的品红"（同一 2 MiB 块、入口带已证明可写）。品红出现 ⇒ 执行到 pre-VM；红色保持 ⇒ 未执行；
 2. 若判别为"未执行"，再做**多级 bisect 带**：在 `PE_init_platform` 之后、topology 之后、`cpu_init` 之后、`arm_vm_init` 之前各一条，逐点定位停止位置；
 3. 仍不引入 kprintf/串口、不改 MMU 顺序、不动 B0/B1。
+
+## 6. 决定（审核后）
+
+批准第 1 项“覆盖判别”，暂不进入多级 bisect。下一轮按 `m1b-pre-vm-band-experiment.md` 第 2 节执行：覆盖 300–307 + 映射稳定性门禁。

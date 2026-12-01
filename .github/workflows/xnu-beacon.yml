@@ -212,14 +212,14 @@ jobs:
         # (200/202). It is the existing early-map instrument, moved -- not a new drawing path.
         run: |
           tree="$UNIXNU_OUT/lumia950/tree"
-          python3 "$GITHUB_WORKSPACE/ci/boot-progress.py" --root "$tree" --band-row 300 --pre-vm-row 310 --apply
-          python3 "$GITHUB_WORKSPACE/ci/boot-progress.py" --root "$tree" --band-row 300 --pre-vm-row 310 --check
+          python3 "$GITHUB_WORKSPACE/ci/boot-progress.py" --root "$tree" --band-row 300 --pre-vm-cover --apply
+          python3 "$GITHUB_WORKSPACE/ci/boot-progress.py" --root "$tree" --band-row 300 --pre-vm-cover --check
           arm=$(find "$tree" -path '*/osfmk/arm/arm_init.c' -print -quit)
           [ -n "$arm" ] || { echo "::error::no arm_init.c under $tree"; exit 1; }
           echo "ARM_INIT_S=$arm" >> "$GITHUB_ENV"
           sha256sum "$arm" | tee "$GITHUB_WORKSPACE/arm-init-after.sha256"
           cp "$arm" "$GITHUB_WORKSPACE/arm-init-after.c"
-          grep -n 'row = 300\|band_row = 310\|0xFFFF80FFu' "$arm" | head -12
+          grep -n 'row = 300\|overwrite the entry band\|0xFFFF80FFu\|lumia_band_entry_ttbr0' "$arm" | head -14
 
       - name: Compile and link the kernel
         run: |

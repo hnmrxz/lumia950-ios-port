@@ -53,10 +53,10 @@ class XnuBeaconWorkflowTests(unittest.TestCase):
         body = self.step_body("Add the arm_init band, below the green block")
         self.assertIn("boot-progress.py", body)
         self.assertIn("--band-row 300", body)
-        self.assertIn("--pre-vm-row 310", body)
+        self.assertIn("--pre-vm-cover", body)
         self.assertIn("--check", body)
         self.assertIn("row = 300", body)
-        self.assertIn("band_row = 310", body)
+        self.assertIn("lumia_band_entry_ttbr0", body)
 
     def test_the_artifact_keeps_the_evidence(self):
         body = self.step_body("Keep the phase-2 evidence")
