@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import pathlib
@@ -222,14 +224,194 @@ class BootProgressHookTests(unittest.TestCase):
                          "0xFFFF80FFu",
                          "cover_written_first",
                          "dc civac",
-                         "for (cover_row = 0; cover_row < 8; cover_row++)"):
+                         "for (cover_row = 0; cover_row < 8; cover_row++)",
+                         "lumia_band_entry_first",
+                         "lumia_band_entry_last",
+                         "lumia_band_entry_stride",
+                         "lumia_band_entry_width",
+                         "lumia_band_entry_delta"):
             self.assertIn(required, block, f"missing {required}")
+        self.assertIsNone(re.search(r"(?<![0-9])(300|307)UL", block),
+                          "the coverage block must cover the recorded band, not restate its rows")
+        # the entry side computes its range from the row constant, never from the cache-cleaning loop's row
+        snapshot = text[text.index("{ /* snapshot begin"):text.index("}", text.index("/* snapshot end")) + 1]
+        self.assertIn("(unsigned long)pa + 300UL * stride", snapshot)
+        self.assertIn("(unsigned long)pa + 307UL * stride + width * 4", snapshot)
+        self.assertIsNone(re.search(r"\brow\b", snapshot), "the snapshot must not reuse the loop variable")
         self.assertNotIn("kprintf", block)
         self.assertNotIn("PE_parse_boot_argn", block)
         for table in ("cover_l1t", "cover_l2t", "cover_l3t"):
             self.assertIsNone(re.search(rf"{table}\[[^\]]*\]\s*=", block), f"the block must not modify {table}")
         self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover", "--check"]), 0)
         self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--check"]), 1)
+
+
+# A host harness for the snapshot block the injector actually emits. The block is lifted out of the generated arm_init.c and
+# compiled against a hand-built identity page table, so the test exercises the C the kernel would run -- not a Python model of
+# it. It is how the 7451F8FD defect would have been caught: `row` is 20790 after the cache-clean loop, and a snapshot that reuses
+# it cannot record the band's pages.
+SNAPSHOT_HARNESS = r'''
+#include <stdint.h>
+#include <stdio.h>
+#define ARM_TTE_TABLE_MASK 0x0000FFFFFFFFF000ULL
+#define LUMIA_BAND_PAGES 9
+#if defined(_MSC_VER)
+#define SNAPSHOT_ALIGN(n) __declspec(align(n))
+#else
+#define SNAPSHOT_ALIGN(n) __attribute__((aligned(n)))
+#endif
+static unsigned long lumia_band_entry_pages[9];
+static uint64_t lumia_band_entry_l1[9];
+static uint64_t lumia_band_entry_l2[9];
+static uint64_t lumia_band_entry_l3[9];
+static int lumia_band_entry_level[9];
+static int lumia_band_entry_count;
+static int lumia_band_entry_valid;
+static int lumia_band_entry_row_first;
+static int lumia_band_entry_row_last;
+static unsigned long lumia_band_entry_first;
+static unsigned long lumia_band_entry_last;
+static unsigned long lumia_band_entry_stride;
+static unsigned long lumia_band_entry_width;
+static uint64_t lumia_band_entry_delta;
+static uint64_t lumia_band_entry_ttbr0;
+static SNAPSHOT_ALIGN(4096) uint64_t lumia_tables[3][512];
+
+int main(void)
+{
+	unsigned long pa = 0x00400000UL;
+	unsigned long stride = 4320UL;
+	unsigned long width = 1080UL;
+	unsigned long to_va = 0;
+	uint64_t ttbr0 = (uint64_t)(uintptr_t)&lumia_tables[0][0];
+	unsigned long i;
+	lumia_tables[0][0] = ((uint64_t)(uintptr_t)&lumia_tables[1][0]) | 3ULL;
+	lumia_tables[1][2] = ((uint64_t)(uintptr_t)&lumia_tables[2][0]) | 3ULL;
+	for (i = 0; i < 512; i++) {
+		lumia_tables[2][i] = ((pa & ~0x1FFFFFUL) + i * 4096UL) | 0x443ULL;
+	}
+%(preamble)s
+%(block)s
+	printf("valid=%%d count=%%d first=%%lu last=%%lu row_first=%%d row_last=%%d p0=%%lu p8=%%lu levels=%%d%%d%%d%%d%%d%%d%%d%%d%%d\n",
+	       lumia_band_entry_valid, lumia_band_entry_count, lumia_band_entry_first, lumia_band_entry_last,
+	       lumia_band_entry_row_first, lumia_band_entry_row_last,
+	       lumia_band_entry_pages[0], lumia_band_entry_pages[8],
+	       lumia_band_entry_level[0], lumia_band_entry_level[1], lumia_band_entry_level[2],
+	       lumia_band_entry_level[3], lumia_band_entry_level[4], lumia_band_entry_level[5],
+	       lumia_band_entry_level[6], lumia_band_entry_level[7], lumia_band_entry_level[8]);
+	return 0;
+}
+'''
+
+
+class GeneratedSnapshotTests(unittest.TestCase):
+    """The snapshot block is judged as generated C, with the page table it walks built by the test."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.module = load()
+
+    def injected(self, band_row: int = 300) -> str:
+        source = ROOT / "build" / "local" / "xnu-arm_init.c"
+        if not source.is_file():
+            self.skipTest("the cached arm_init.c is not present")
+        temporary = tempfile.mkdtemp()
+        tree = pathlib.Path(temporary) / "osfmk" / "arm"
+        tree.mkdir(parents=True)
+        path = tree / "arm_init.c"
+        path.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertEqual(self.module.main(["--root", temporary, "--band-row", str(band_row),
+                                           "--pre-vm-cover", "--apply"]), 0)
+        return path.read_text(encoding="utf-8")
+
+    @staticmethod
+    def snapshot(text: str) -> str:
+        start = text.index("{ /* snapshot begin")
+        end = text.index("}", text.index("/* snapshot end", start)) + 1
+        return text[start:end]
+
+    def run_generated(self, block: str, preamble: str = "") -> dict:
+        compiler = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+        if compiler is None:
+            self.skipTest("no C compiler on this host; the generated-C harness runs on the Linux CI runner")
+        work = pathlib.Path(tempfile.mkdtemp())
+        source = work / "snapshot.c"
+        executable = work / "snapshot"
+        source.write_text(SNAPSHOT_HARNESS % {"preamble": preamble, "block": block}, encoding="utf-8")
+        compiled = subprocess.run([compiler, "-std=c99", "-O0", "-o", str(executable), str(source)],
+                                  capture_output=True, text=True)
+        self.assertEqual(compiled.returncode, 0,
+                         "the generated snapshot does not compile:\n" + compiled.stderr + "\n" + source.read_text()[:4000])
+        run = subprocess.run([str(executable)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        values = {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", run.stdout) if key != "levels"}
+        match = re.search(r"levels=(\d{9})", run.stdout)
+        self.assertIsNotNone(match, run.stdout)
+        values["levels"] = match.group(1)
+        return values
+
+    def test_the_generated_snapshot_records_the_nine_band_pages(self):
+        text = self.injected()
+        block = self.snapshot(text)
+        self.assertIn("(unsigned long)pa + 300UL * stride", block)
+        self.assertIn("(unsigned long)pa + 307UL * stride + width * 4", block)
+        self.assertIsNone(re.search(r"\brow\b", block),
+                          "the snapshot must not reuse the drawing loop's row variable")
+        values = self.run_generated(block)
+        first = 0x00400000 + 300 * 4320
+        last = 0x00400000 + 307 * 4320 + 1080 * 4
+        self.assertEqual(values["valid"], 1)
+        self.assertEqual(values["count"], 9)
+        self.assertEqual(values["first"], first)
+        self.assertEqual(values["last"], last)
+        self.assertEqual(values["p0"], first & ~4095)
+        self.assertEqual(values["p8"], (last - 1) & ~4095)
+        self.assertEqual(values["row_first"], 300)
+        self.assertEqual(values["row_last"], 307)
+        self.assertEqual(values["levels"], "333333333")
+
+    def test_the_generated_snapshot_refuses_the_cache_loop_row(self):
+        """The 7451F8FD shape: with `row` at its post-loop 20790 the block must refuse, not walk the wrong range."""
+        block = self.snapshot(self.injected())
+        polluted = block.replace(
+            "unsigned long snap_first = (unsigned long)pa + 300UL * stride;",
+            "unsigned long snap_first = (unsigned long)pa + row * stride;")
+        polluted = polluted.replace(
+            "unsigned long snap_last = (unsigned long)pa + 307UL * stride + width * 4;",
+            "unsigned long snap_last = (unsigned long)pa + (row + 7) * stride + width * 4;")
+        self.assertNotEqual(polluted, block, "the mutation must change the generated snapshot")
+        values = self.run_generated(polluted, preamble="unsigned long row = 20790;")
+        self.assertEqual(values["valid"], 0)
+        self.assertEqual(values["count"], 0, "a wrong range must not be walked or recorded")
+
+    def test_the_generated_snapshot_rejects_a_truncated_span(self):
+        """A ten-page span with nine slots: the ninth page is not the last page, so nothing may be painted."""
+        block = self.snapshot(self.injected())
+        block = block.replace("(unsigned long)pa + 307UL * stride + width * 4",
+                              "(unsigned long)pa + 308UL * stride + width * 4")
+        block = block.replace("snap_last_page - snap_first_page == 8UL * 4096UL",
+                              "snap_last_page - snap_first_page == 9UL * 4096UL")
+        values = self.run_generated(block)
+        self.assertEqual(values["count"], 9)
+        self.assertEqual(values["valid"], 0, "a span whose cursor never reaches the last page must be refused")
+
+    def test_the_generated_snapshot_rejects_a_page_without_a_leaf(self):
+        values = self.run_generated(self.snapshot(self.injected()), preamble="lumia_tables[2][319] = 0;")
+        self.assertEqual(values["count"], 9)
+        self.assertEqual(values["valid"], 0)
+
+    def test_the_generated_snapshot_rejects_a_read_only_page(self):
+        values = self.run_generated(self.snapshot(self.injected()), preamble="lumia_tables[2][317] |= (1ULL << 7);")
+        self.assertEqual(values["valid"], 0)
+
+    def test_the_generated_snapshot_rejects_a_page_that_is_not_identity(self):
+        values = self.run_generated(self.snapshot(self.injected()),
+                                    preamble="lumia_tables[2][318] = (7UL << 12) | 0x443ULL;")
+        self.assertEqual(values["valid"], 0)
+
+    def test_the_generated_snapshot_rejects_a_page_without_af(self):
+        values = self.run_generated(self.snapshot(self.injected()), preamble="lumia_tables[2][320] &= ~(1ULL << 10);")
+        self.assertEqual(values["valid"], 0)
 
 
 if __name__ == "__main__":

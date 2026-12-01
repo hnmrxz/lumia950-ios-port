@@ -77,47 +77,96 @@ AFTER_CONSOLE = (
 
 # Taken inside the entry band, after its draw and cache clean: TTBR0 and the descriptor path of each page the band touched. The pre-VM
 # coverage block compares against these values, so "the mapping changed" is a comparison and not a guess.
-ENTRY_SNAPSHOT = (
-    "\t\t\t\t\t{ /* snapshot the mapping the band drew through: TTBR0 and the descriptor path of every page */\n"
-    "\t\t\t\t\t\tunsigned long snap_first = (unsigned long)pa + row * stride;\n"
-    "\t\t\t\t\t\tunsigned long snap_last = (unsigned long)pa + (row + 7) * stride + width * 4;\n"
-    "\t\t\t\t\t\tunsigned long snap_page;\n"
-    "\t\t\t\t\t\tint snap_index = 0;\n"
-    "\t\t\t\t\t\tlumia_band_entry_ttbr0 = ttbr0;\n"
-    "\t\t\t\t\t\tfor (snap_page = snap_first & ~4095UL; snap_page < snap_last && snap_index < LUMIA_BAND_PAGES; snap_page += 4096) {\n"
-    "\t\t\t\t\t\t\tuint64_t *snap_l1t = (uint64_t *)((ttbr0 & ARM_TTE_TABLE_MASK) + to_va);\n"
-    "\t\t\t\t\t\t\tuint64_t snap_l1e = snap_l1t[(snap_page >> 30) & 0x1FF];\n"
-    "\t\t\t\t\t\t\tuint64_t snap_l2e = 0;\n"
-    "\t\t\t\t\t\t\tuint64_t snap_l3e = 0;\n"
-    "\t\t\t\t\t\t\tint snap_level = 0;\n"
-    "\t\t\t\t\t\t\tif ((snap_l1e & 3) == 1) {\n"
-    "\t\t\t\t\t\t\t\tsnap_level = 1;\n"
-    "\t\t\t\t\t\t\t} else if ((snap_l1e & 3) == 3) {\n"
-    "\t\t\t\t\t\t\t\tuint64_t *snap_l2t = (uint64_t *)((snap_l1e & ARM_TTE_TABLE_MASK) + to_va);\n"
-    "\t\t\t\t\t\t\t\tsnap_l2e = snap_l2t[(snap_page >> 21) & 0x1FF];\n"
-    "\t\t\t\t\t\t\t\tif ((snap_l2e & 3) == 1) {\n"
-    "\t\t\t\t\t\t\t\t\tsnap_level = 2;\n"
-    "\t\t\t\t\t\t\t\t} else if ((snap_l2e & 3) == 3) {\n"
-    "\t\t\t\t\t\t\t\t\tuint64_t *snap_l3t = (uint64_t *)((snap_l2e & ARM_TTE_TABLE_MASK) + to_va);\n"
-    "\t\t\t\t\t\t\t\t\tsnap_l3e = snap_l3t[(snap_page >> 12) & 0x1FF];\n"
-    "\t\t\t\t\t\t\t\t\tif ((snap_l3e & 3) == 3) {\n"
-    "\t\t\t\t\t\t\t\t\t\tsnap_level = 3;\n"
-    "\t\t\t\t\t\t\t\t\t}\n"
-    "\t\t\t\t\t\t\t\t}\n"
-    "\t\t\t\t\t\t\t}\n"
-    "\t\t\t\t\t\t\tlumia_band_entry_pages[snap_index] = snap_page;\n"
-    "\t\t\t\t\t\t\tlumia_band_entry_l1[snap_index] = snap_l1e;\n"
-    "\t\t\t\t\t\t\tlumia_band_entry_l2[snap_index] = snap_l2e;\n"
-    "\t\t\t\t\t\t\tlumia_band_entry_l3[snap_index] = snap_l3e;\n"
-    "\t\t\t\t\t\t\tlumia_band_entry_level[snap_index] = snap_level;\n"
-    "\t\t\t\t\t\t\tsnap_index++;\n"
-    "\t\t\t\t\t\t}\n"
-    "\t\t\t\t\t\tlumia_band_entry_count = snap_index;\n"
-    "\t\t\t\t\t\tlumia_band_entry_valid = (snap_index == LUMIA_BAND_PAGES) ? 1 : 0;\n"
-    "\t\t\t\t\t}\n"
-    "\t\t\t\t\t"
-)
+def entry_snapshot(row: int = 300) -> str:
+    """The mapping snapshot, taken inside the entry band after its draw and cache clean.
 
+    The range is computed from the row the band was drawn at, never from a variable the drawing or cache-cleaning loops leave
+    behind. That was the 7451F8FD defect: `row` is 20790 after the clean loop (308 * stride / 64), so the snapshot recorded a
+    range 88 MB past the band, the pre-VM coverage found no fragment to paint, and a kernel that did reach the coverage block
+    still showed a red band. The two comparisons at the top repeat the constants, so any future edit that reuses a loop variable
+    fails the guard and paints nothing rather than walking a wrong range.
+    """
+    last = row + 7
+    return (
+        "\t\t\t\t\t{ /* snapshot begin: the mapping the band drew through: TTBR0 and the descriptor path of every page */\n"
+        "\t\t\t\t\t\tunsigned long snap_first = (unsigned long)pa + %dUL * stride;\n"
+        "\t\t\t\t\t\tunsigned long snap_last = (unsigned long)pa + %dUL * stride + width * 4;\n"
+        "\t\t\t\t\t\tunsigned long snap_first_page = snap_first & ~4095UL;\n"
+        "\t\t\t\t\t\tunsigned long snap_last_page = (snap_last - 1) & ~4095UL;\n"
+        "\t\t\t\t\t\tunsigned long snap_page;\n"
+        "\t\t\t\t\t\tint snap_index = 0;\n"
+        "\t\t\t\t\t\tint snap_bad = 0;\n"
+        "\t\t\t\t\t\tlumia_band_entry_ttbr0 = ttbr0;\n"
+        "\t\t\t\t\t\tlumia_band_entry_first = 0;\n"
+        "\t\t\t\t\t\tlumia_band_entry_last = 0;\n"
+        "\t\t\t\t\t\tlumia_band_entry_stride = stride;\n"
+        "\t\t\t\t\t\tlumia_band_entry_width = width;\n"
+        "\t\t\t\t\t\tlumia_band_entry_delta = to_va;\n"
+        "\t\t\t\t\t\tlumia_band_entry_row_first = %d;\n"
+        "\t\t\t\t\t\tlumia_band_entry_row_last = %d;\n"
+        "\t\t\t\t\t\tlumia_band_entry_valid = 0;\n"
+        "\t\t\t\t\t\tif (snap_first == (unsigned long)pa + %dUL * stride &&\n"
+        "\t\t\t\t\t\t    snap_last == (unsigned long)pa + %dUL * stride + width * 4 &&\n"
+        "\t\t\t\t\t\t    snap_last > snap_first &&\n"
+        "\t\t\t\t\t\t    snap_last_page - snap_first_page == 8UL * 4096UL) {\n"
+        "\t\t\t\t\t\t\tlumia_band_entry_first = snap_first;\n"
+        "\t\t\t\t\t\t\tlumia_band_entry_last = snap_last;\n"
+        "\t\t\t\t\t\t\tfor (snap_page = snap_first_page; snap_page <= snap_last_page && snap_index < LUMIA_BAND_PAGES; snap_page += 4096) {\n"
+        "\t\t\t\t\t\t\t\tuint64_t *snap_l1t = (uint64_t *)((ttbr0 & ARM_TTE_TABLE_MASK) + to_va);\n"
+        "\t\t\t\t\t\t\t\tuint64_t snap_l1e = snap_l1t[(snap_page >> 30) & 0x1FF];\n"
+        "\t\t\t\t\t\t\t\tuint64_t snap_l2e = 0;\n"
+        "\t\t\t\t\t\t\t\tuint64_t snap_l3e = 0;\n"
+        "\t\t\t\t\t\t\t\tint snap_level = 0;\n"
+        "\t\t\t\t\t\t\t\tif ((snap_l1e & 3) == 1) {\n"
+        "\t\t\t\t\t\t\t\t\tsnap_level = 1;\n"
+        "\t\t\t\t\t\t\t\t} else if ((snap_l1e & 3) == 3) {\n"
+        "\t\t\t\t\t\t\t\t\tuint64_t *snap_l2t = (uint64_t *)((snap_l1e & ARM_TTE_TABLE_MASK) + to_va);\n"
+        "\t\t\t\t\t\t\t\t\tsnap_l2e = snap_l2t[(snap_page >> 21) & 0x1FF];\n"
+        "\t\t\t\t\t\t\t\t\tif ((snap_l2e & 3) == 1) {\n"
+        "\t\t\t\t\t\t\t\t\t\tsnap_level = 2;\n"
+        "\t\t\t\t\t\t\t\t\t} else if ((snap_l2e & 3) == 3) {\n"
+        "\t\t\t\t\t\t\t\t\t\tuint64_t *snap_l3t = (uint64_t *)((snap_l2e & ARM_TTE_TABLE_MASK) + to_va);\n"
+        "\t\t\t\t\t\t\t\t\t\tsnap_l3e = snap_l3t[(snap_page >> 12) & 0x1FF];\n"
+        "\t\t\t\t\t\t\t\t\t\tif ((snap_l3e & 3) == 3) {\n"
+        "\t\t\t\t\t\t\t\t\t\t\tsnap_level = 3;\n"
+        "\t\t\t\t\t\t\t\t\t\t}\n"
+        "\t\t\t\t\t\t\t\t\t}\n"
+        "\t\t\t\t\t\t\t\t}\n"
+        "\t\t\t\t\t\t\t\tif (snap_level == 0) {\n"
+        "\t\t\t\t\t\t\t\t\tsnap_bad = 1; /* the walk did not end in a leaf: no identity claim is possible */\n"
+        "\t\t\t\t\t\t\t\t} else {\n"
+        "\t\t\t\t\t\t\t\t\tuint64_t snap_desc = (snap_level == 3) ? snap_l3e : ((snap_level == 2) ? snap_l2e : snap_l1e);\n"
+        "\t\t\t\t\t\t\t\t\tuint64_t snap_out = snap_desc & ARM_TTE_TABLE_MASK;\n"
+        "\t\t\t\t\t\t\t\t\tuint64_t snap_want = snap_page;\n"
+        "\t\t\t\t\t\t\t\t\tif (snap_level == 2) {\n"
+        "\t\t\t\t\t\t\t\t\t\tsnap_out = snap_desc & 0x0000FFFFFFE00000ULL;\n"
+        "\t\t\t\t\t\t\t\t\t\tsnap_want = snap_page & ~0x1FFFFFUL;\n"
+        "\t\t\t\t\t\t\t\t\t} else if (snap_level == 1) {\n"
+        "\t\t\t\t\t\t\t\t\t\tsnap_out = snap_desc & 0x0000FFFFC0000000ULL;\n"
+        "\t\t\t\t\t\t\t\t\t\tsnap_want = snap_page & ~0x3FFFFFFFUL;\n"
+        "\t\t\t\t\t\t\t\t\t}\n"
+        "\t\t\t\t\t\t\t\t\tif ((snap_desc & 1) == 0 || (snap_desc & (1ULL << 10)) == 0 || (snap_desc & (1ULL << 7)) != 0) {\n"
+        "\t\t\t\t\t\t\t\t\t\tsnap_bad = 1; /* invalid, AF clear, or read-only for EL1 */\n"
+        "\t\t\t\t\t\t\t\t\t}\n"
+        "\t\t\t\t\t\t\t\t\tif (snap_out != snap_want) {\n"
+        "\t\t\t\t\t\t\t\t\t\tsnap_bad = 1; /* the descriptor does not map the page it was indexed with */\n"
+        "\t\t\t\t\t\t\t\t\t}\n"
+        "\t\t\t\t\t\t\t\t}\n"
+        "\t\t\t\t\t\t\t\tlumia_band_entry_pages[snap_index] = snap_page;\n"
+        "\t\t\t\t\t\t\t\tlumia_band_entry_l1[snap_index] = snap_l1e;\n"
+        "\t\t\t\t\t\t\t\tlumia_band_entry_l2[snap_index] = snap_l2e;\n"
+        "\t\t\t\t\t\t\t\tlumia_band_entry_l3[snap_index] = snap_l3e;\n"
+        "\t\t\t\t\t\t\t\tlumia_band_entry_level[snap_index] = snap_level;\n"
+        "\t\t\t\t\t\t\t\tsnap_index++;\n"
+        "\t\t\t\t\t\t\t}\n"
+        "\t\t\t\t\t\t\t/* all nine pages recorded, the cursor past the last page, and every descriptor proved identity and EL1-writable */\n"
+        "\t\t\t\t\t\t\tlumia_band_entry_count = snap_index;\n"
+        "\t\t\t\t\t\t\tlumia_band_entry_valid = (snap_index == LUMIA_BAND_PAGES && snap_page > snap_last_page && snap_bad == 0) ? 1 : 0;\n"
+        "\t\t\t\t\t\t}\n"
+        "\t\t\t\t\t\t/* snapshot end */\n"
+        "\t\t\t\t\t}\n"
+        "\t\t\t\t\t"
+    ) % (row, last, row, last, row, last)
 
 
 # The band covers eight rows of `stride` bytes; a page is 4096, so the rows cross pages and one page can hold the tail of one row and the head
@@ -147,18 +196,19 @@ def band_pages(row: int, stride: int = 4320, width: int = 1080, rows: int = 8) -
 
 PRE_VM_BAND = """
 	/* Bring-up instrument: per page, prove the mapping the entry band used is unchanged and still EL1-writable, and only then paint that
-	 * page's fragments magenta. A page that fails keeps its red. Nothing is allocated, no table is written, no TLB operation is added. */
+	 * page's fragments magenta. A page that fails keeps its red. Nothing is allocated, no table is written, no TLB operation is added.
+	 * The geometry is the geometry the snapshot recorded when the band was drawn, so this block cannot drift from it. */
 	{
 		uint64_t cover_ttbr0 = 0;
 		__asm__ volatile("mrs %0, ttbr0_el1" : "=r"(cover_ttbr0));
 		if (lumia_band_entry_valid && lumia_band_entry_count == LUMIA_BAND_PAGES &&
+		    lumia_band_entry_last > lumia_band_entry_first &&
 		    cover_ttbr0 == lumia_band_entry_ttbr0) {
-			uint64_t cover_delta = (uint64_t)args->virtBase - (uint64_t)args->physBase;
-			unsigned long cover_stride = (unsigned long)args->Video.v_rowBytes;
-			unsigned long cover_width = (unsigned long)args->Video.v_width;
-			unsigned long cover_base = (unsigned long)args->Video.v_baseAddr;
-			unsigned long cover_first = cover_base + 300UL * cover_stride;
-			unsigned long cover_last = cover_base + 307UL * cover_stride + cover_width * 4;
+			uint64_t cover_delta = lumia_band_entry_delta;
+			unsigned long cover_stride = lumia_band_entry_stride;
+			unsigned long cover_width = lumia_band_entry_width;
+			unsigned long cover_first = lumia_band_entry_first;
+			unsigned long cover_last = lumia_band_entry_last;
 			unsigned long cover_written_first = 0;
 			unsigned long cover_written_last = 0;
 			int cover_i;
@@ -198,7 +248,7 @@ PRE_VM_BAND = """
 					int cover_row;
 					int painted = 0;
 					for (cover_row = 0; cover_row < 8; cover_row++) {
-						unsigned long row_start = cover_base + (300UL + (unsigned long)cover_row) * cover_stride;
+						unsigned long row_start = cover_first + (unsigned long)cover_row * cover_stride;
 						unsigned long row_end = row_start + cover_width * 4;
 						unsigned long piece_start = row_start > cover_start ? row_start : cover_start;
 						unsigned long piece_end = row_end < cover_end ? row_end : cover_end;
@@ -237,8 +287,8 @@ PRE_VM_BAND = """
 """
 
 
-def pre_vm_band(row: int = 0) -> str:
-    """The coverage block. It does not take a row: it covers exactly the rows the entry band recorded, which is what makes the answer readable."""
+def pre_vm_band() -> str:
+    """The coverage block. It covers exactly the rows the entry band recorded, which is what makes the answer readable."""
     return PRE_VM_BAND
 
 
@@ -379,6 +429,15 @@ EARLY_STATE = (
     "static int lumia_band_entry_level[9];\n"
     "static int lumia_band_entry_count;\n"
     "static int lumia_band_entry_valid;\n"
+    "/* The band's own extent and geometry, recorded when it was drawn, so the coverage block paints the range that was red\n"
+    " * rather than a range recomputed later from possibly different boot arguments. */\n"
+    "static unsigned long lumia_band_entry_first;\n"
+    "static unsigned long lumia_band_entry_last;\n"
+    "static unsigned long lumia_band_entry_stride;\n"
+    "static unsigned long lumia_band_entry_width;\n"
+    "static uint64_t lumia_band_entry_delta;\n"
+    "static int lumia_band_entry_row_first;\n"
+    "static int lumia_band_entry_row_last;\n"
     "#define LUMIA_BAND_PAGES 9\n"
     "static volatile unsigned int lumia_early_map_state = 4;\n"
     "static volatile unsigned int lumia_probe_word;\n"
@@ -605,7 +664,7 @@ def apply_to(path: Path, identity: bool = False, band_row: int = 8, gpt_selfchec
         state = "lumia_early_map_state = drawn_via_existing ? 22 : 0;"
         if state not in text:
             return False, "skipped: no band state assignment to hang the mapping snapshot on"
-        text = text.replace(state, ENTRY_SNAPSHOT + state, 1)
+        text = text.replace(state, entry_snapshot(band_row) + state, 1)
     text = text.replace(BEFORE_VM_INIT, STAGE_2 + before + BEFORE_VM_INIT + marker, 1)
     for switch, call in SWITCHED_CALLS.items():
         if call not in text:
@@ -686,9 +745,14 @@ def check(path: Path, band_row: int = 8, gpt_selfcheck: bool = False, pre_vm_cov
             return False, "the pre-VM coverage block chooses its own row instead of covering the entry band's"
         for required in ("cover_ttbr0 == lumia_band_entry_ttbr0", "lumia_band_entry_valid", "ttbr0_el1",
                          "dc civac", "cover_written_first", "1ULL << 10",
-                         "cover_l1e != lumia_band_entry_l1[cover_i]"):
+                         "cover_l1e != lumia_band_entry_l1[cover_i]",
+                         "lumia_band_entry_first", "lumia_band_entry_last",
+                         "lumia_band_entry_stride", "lumia_band_entry_width",
+                         "lumia_band_entry_delta"):
             if required not in block:
                 return False, f"the pre-VM coverage block is missing its mapping gate: {required}"
+        if re.search(r"(?<![0-9])(300|307)UL", block):
+            return False, "the pre-VM coverage block chooses its own rows instead of covering the entry band's"
         for forbidden in ("kprintf", "PE_parse_boot_argn", "lumia_gpt_selfcheck"):
             if forbidden in block:
                 return False, f"the pre-VM coverage block must not contain {forbidden}"
@@ -699,6 +763,27 @@ def check(path: Path, band_row: int = 8, gpt_selfcheck: bool = False, pre_vm_cov
             return False, "the entry band does not record the page descriptors it drew through"
         if "snap_index == LUMIA_BAND_PAGES" not in text:
             return False, "the entry band does not require all nine pages to be recorded"
+        snap_start = text.find("{ /* snapshot begin")
+        snap_end = text.find("/* snapshot end", snap_start)
+        if snap_start < 0 or snap_end < 0:
+            return False, "the entry band carries no mapping snapshot with begin/end markers"
+        snap = text[snap_start:text.find("}", snap_end) + 1]
+        if f"(unsigned long)pa + {band_row}UL * stride" not in snap:
+            return False, f"the snapshot start is not computed from row {band_row}"
+        if f"(unsigned long)pa + {band_row + 7}UL * stride + width * 4" not in snap:
+            return False, f"the snapshot end is not computed from row {band_row + 7}"
+        if re.search(r"(?<![A-Za-z0-9_])row(?![A-Za-z0-9_])", snap):
+            return False, "the snapshot reuses the drawing loop's row variable"
+        for required in ("snap_last_page - snap_first_page == 8UL * 4096UL",
+                         "snap_page > snap_last_page", "snap_bad == 0",
+                         "lumia_band_entry_count = snap_index",
+                         "snap_level == 0", "snap_out != snap_want",
+                         "1ULL << 10", "1ULL << 7",
+                         "lumia_band_entry_delta = to_va",
+                         "lumia_band_entry_stride = stride",
+                         "lumia_band_entry_width = width"):
+            if required not in snap:
+                return False, f"the snapshot is missing its integrity rule: {required}"
     elif "per page, prove the mapping" in text:
         return False, "the source carries the pre-VM coverage block although it was not requested"
     if "arm_vm_init returned" not in text:

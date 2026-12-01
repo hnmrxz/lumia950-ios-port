@@ -1475,7 +1475,35 @@
           "path": "scripts/qemu-beacon-check.py"
         }
       ],
-      "limits": "The photo result is pending one cold boot; a fully red band still cannot distinguish not reached from every page failing the check, a page-table walk fault or an invisible write"
+      "limits": "The deployed 7451F8FD image carries an instrument defect: the entry snapshot reused the cache-cleaning loop's row (20790 instead of 300), so its recorded range sits about 88.5 MB above the band and an all-red photograph cannot distinguish 'not reached' from 'the coverage block painted nothing'; see m1b-band-entry-snapshot-fix"
+    },
+    {
+      "id": "m1b-per-page-cover-handset",
+      "what": "Single cold boot of the per-page coverage image (7451F8FD...): the loader green block, the B0/B1 beacon line and the entry red band are unchanged, and the band region measures 7,465 red pixels with zero magenta, so the band was not overwritten; the build artifact shows the snapshot reused the cache-cleaning loop's row (20790 instead of 300), so this photograph cannot be read as 'the coverage point was not reached'",
+      "label": "hardware-tested",
+      "evidence": [
+        {
+          "label": "hardware-tested",
+          "path": "docs/hardware/m1b-pre-vm-band-result.md"
+        }
+      ],
+      "limits": "The instrument itself was wrong: the recorded range sat about 88.5 MB above the band, so an all-red result is expected whether or not execution reached the block, and no init function may be blamed"
+    },
+    {
+      "id": "m1b-band-entry-snapshot-fix",
+      "what": "Fix and regression proof for the entry snapshot's row pollution: the emitted C derives its range from the band row constants, requires the span to be exactly nine pages, requires the walk cursor to pass the last page, rejects a level-0 page, requires valid+AF+EL1-writable descriptors whose output address is the page itself, and records the band's actual geometry for the coverage block; a host harness lifts the generated block out of arm_init.c and compiles it against a hand-built identity table, giving valid=1 with pages 316..324 and valid=0 for the row*stride reproduction, a ten-page span, a level-0 page, a read-only page, a non-identity page and an AF-clear page",
+      "label": "host-tested",
+      "evidence": [
+        {
+          "label": "host-tested",
+          "path": "scripts/test-boot-progress-hook.py"
+        },
+        {
+          "label": "source-reviewed",
+          "path": "docs/hardware/m1b-pre-vm-band-experiment.md"
+        }
+      ],
+      "limits": "Proves the generated diagnostic code computes and checks the right range; it is not evidence that the kernel reaches the coverage block, and the harness builds only the snapshot block, not arm_init.c"
     }
   ]
 }
