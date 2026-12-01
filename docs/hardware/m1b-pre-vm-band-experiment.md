@@ -365,3 +365,20 @@ kprintf/串口、`PE_parse_boot_argn` 新调用、GIC/GPU/SDHCI/存储、GPT 自
 
 - 不建立新映射、不写页表、不加 TLB 操作、不 kprintf、不动 B0/B1、不改启动链。
 - 仍不进入大规模 skip/bisect；本轮是受控的三段相位。
+
+### 构建与部署（round 6，2026-12-01）
+
+| 项 | 值 |
+|---|---|
+| XNU beacon 运行 | 46610390003 **success**（提交 `0fb82a5`） |
+| 主 CI 运行 | 46610380937 **success**（`validate` 1m11s，含新的状态段 harness 与相位测试） |
+| 内核 SHA256 | **`f720de431732435f7c0db5e23a927109b1bf169b3e2e2ff530dbfbe736d2ae73`** |
+| `arm_init.c` SHA256 | `e160209d5f96a8d42642ac58325ebab7da68a8d0f122d2cc189d2c0af3d4ad5d` |
+| 生成 C 位置 | 快照 L581、黄带 L658、状态段 L674、`PE_init_platform` L699、青 L701、EARLY_BAR 解析 L791、品红 L977、`arm_vm_init` L1066 |
+| 反汇编 | 黄 `mov w13, #-0x100`（0x79ec458）；状态段 `mov w10, #-0x8000`（橙）/`mov w12, #-0xffff01`（蓝），108 words 循环 `cmp #0x1b0`；`bl _PE_init_platform` 0x79ec530；紧随其后 `mrs TTBR0_EL1` 0x79ec534、青 `mov w1, #-0xff0001` 0x79ec598、清理 0x79ec710；EARLY_BAR 的 `bl _PE_parse_boot_argn` 0x79ec73c；第一个 skip 门禁的解析 0x79ec814 |
+| 状态段 harness | `valid=1` → 108 蓝、`dirty=0`；`valid=0` → 108 橙、`dirty=0` |
+| B0/B1 审计 | **PASS** |
+| 同 SHA QEMU | 普通路径停在 `_arm_vm_init+0x0`；fixture args 无 `lumia-early-map`，**不验证**真机专用仪器路径 |
+| 部署 | `H:\EFI\UniXNU\Payloads\kernel.macho` = `f720de43…` |
+| 备份 | `D:\lumia950-backup\pp6-20261201T090453Z\kernel.macho.ea0b4a4822ea.before`（= `ea0b4a48…`） |
+| 未写 | ADT `B2A6F000…`、`unixnu.toml` `D0849F0C…`、`BOOTAA64.EFI` `9D9311B3…` |

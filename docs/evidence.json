@@ -1560,6 +1560,22 @@
         }
       ],
       "limits": "Yellow is unconditional: it does not prove the snapshot accepted the range, and it does not prove execution reached arm_vm_init. Remaining branches: the snapshot refused; execution stopped in PE_init_platform or the five PE_parse_boot_argn guards; or the pre-VM gate refused. A QEMU run with the handset args (lumia-early-map plus the skips) faults at FAR 0x158 / ESR 0x96000005 with early-map state 1, the documented emulator early-map failure, so it says nothing about the handset"
+    },
+    {
+      "id": "m1b-three-phase-witness-deploy",
+      "what": "Three-phase witness image f720de43... built from 0fb82a5 in run 46610390003: yellow band rows 300-307 after the snapshot; a 108-pixel snapshot verdict at row 300 x0-107 (blue 0xFF0000FF accepted, orange 0xFFFF8000 refused); a post-PE cyan witness on rows 301-307 inserted between PE_init_platform and the lumia-early-bar parse call; and the pre-VM magenta on rows 301-307 only. Generated C: snapshot L581, yellow L658, status L674, PE L699, cyan L701, early-bar parse L791, magenta L977, arm_vm_init L1066. Disassembly: mov #-0x100 (yellow), mov #-0x8000/#-0xffff01 with a 432-byte loop (status), bl _PE_init_platform at 0x79ec530, mrs TTBR0_EL1 at 0x79ec534, mov #-0xff0001 (cyan) at 0x79ec598, and the early-bar _PE_parse_boot_argn at 0x79ec73c after the cyan code. The status harness reports 108 blue with valid=1 and 108 orange with valid=0, sentinels clean. B0/B1 audit PASS; deployed through the gate with the ea0b4a48 image kept as a hash-named backup",
+      "label": "kernel-linked",
+      "evidence": [
+        {
+          "label": "kernel-linked",
+          "path": "docs/hardware/m1b-pre-vm-band-experiment.md"
+        },
+        {
+          "label": "host-tested",
+          "path": "scripts/test-boot-progress-hook.py"
+        }
+      ],
+      "limits": "Build and deployment evidence only: the handset photograph is pending one cold boot. The same-SHA QEMU run uses fixture args without lumia-early-map, so it is an ordinary-path control and does not exercise any of the three witnesses; cyan appearing would still not identify which skip guard, if any, is at fault"
     }
   ]
 }
