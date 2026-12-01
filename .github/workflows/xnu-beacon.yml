@@ -97,6 +97,10 @@ jobs:
           done
 
       - name: Build the records and the pthread component out of band
+        # The first build is expected to stop before it links, because the pthread archive does not exist yet -- but "expected to stop" is not
+        # "may stop for any reason": the exit code is captured from the command itself (never from a tail), the log is kept, and the two things
+        # this step exists to produce -- the compile records and the pthread archive -- are checked for existence and size before the real build
+        # is allowed to run.
         run: |
           config=$(find "$RUNNER_TEMP/device" -name 'lumia950_defconfig' -print -quit)
           board=$(find "$RUNNER_TEMP/device" -name 'board.toml' -print -quit)
@@ -105,17 +109,53 @@ jobs:
             sed -i '' '/^[[:space:]]*CONFIG_XNU_SOURCE_PTHREAD=/d' "$candidate"
           done
           sed -i '' '/build-libpthread-kernel.py/d' "$board"
-          cd unixnu
-          python3 unixnu build kernel -D "$RUNNER_TEMP/device" 2>&1 | tail -12
+
+          set +e
+          ( cd unixnu && python3 unixnu build kernel -D "$RUNNER_TEMP/device" ) \
+            > "$GITHUB_WORKSPACE/bootstrap-kernel.log" 2>&1
+          bootstrap_status=$?
+          set -e
           cp "$RUNNER_TEMP/defconfig.saved" "$config"
+          tail -20 "$GITHUB_WORKSPACE/bootstrap-kernel.log"
+          echo "bootstrap build exit: $bootstrap_status"
+
+          # The only accepted stop is the missing pthread archive. Anything else that stopped the build is reported, not swallowed.
+          archive_missing=$(grep -c 'PTHREAD_ARCHIVE' "$GITHUB_WORKSPACE/bootstrap-kernel.log" || true)
+          if [ "$bootstrap_status" -ne 0 ]; then
+            if grep -q 'test -f "$PTHREAD_ARCHIVE" failed' "$GITHUB_WORKSPACE/bootstrap-kernel.log" && [ "$archive_missing" -gt 0 ]; then
+              echo "the build stopped where expected: the pthread archive does not exist yet"
+            else
+              echo "::error::the bootstrap build failed for a reason other than the missing pthread archive (exit $bootstrap_status)"
+              exit 1
+            fi
+          fi
 
           tree="$UNIXNU_OUT/lumia950/tree"
+          # the records the first build exists to produce
+          record=$(find "$tree" -name 'compile-record*.json' -o -name 'records*.json' | head -1 || true)
+          [ -n "$record" ] || { echo "::error::the bootstrap build produced no compile record"; exit 1; }
+          echo "records: $record"
+
           reference="$tree/refer/libpthread"
           git -C "$reference" fetch -q --depth 1 origin refs/tags/libpthread-519.101.1:refs/tags/libpthread-519.101.1
           git -C "$reference" -c advice.detachedHead=false checkout -q libpthread-519.101.1
           cp "$GITHUB_WORKSPACE/ci/libpthread/build-libpthread-kernel.py" "$tree/scripts/build-libpthread-kernel.py"
           cp "$GITHUB_WORKSPACE/ci/libpthread/kernel_target.py" "$tree/scripts/kernel_target.py"
-          ( cd "$tree" && UNIXNU_LIBPTHREAD_COMMIT=ba8e1488a0e6848b710c5daad2e226f66cfed656 python3 scripts/build-libpthread-kernel.py )
+
+          set +e
+          ( cd "$tree" && UNIXNU_LIBPTHREAD_COMMIT=ba8e1488a0e6848b710c5daad2e226f66cfed656 \
+              python3 scripts/build-libpthread-kernel.py ) > "$GITHUB_WORKSPACE/pthread-builder.log" 2>&1
+          builder_status=$?
+          set -e
+          tail -20 "$GITHUB_WORKSPACE/pthread-builder.log"
+          echo "pthread builder exit: $builder_status"
+          if [ "$builder_status" -ne 0 ]; then
+            echo "::error::the pthread builder failed (exit $builder_status)"
+            exit 1
+          fi
+          archive=$(find "$tree" -name 'libpthread*.a' -size +0 -print -quit || true)
+          [ -n "$archive" ] || { echo "::error::the pthread builder produced no non-empty archive"; exit 1; }
+          ls -l "$archive" | tee "$GITHUB_WORKSPACE/pthread-archive.txt"
 
       - name: Inject the B0/B1 entry beacons
         run: |
@@ -160,15 +200,6 @@ jobs:
           sha256sum "$arm" | tee "$GITHUB_WORKSPACE/arm-init-after.sha256"
           cp "$arm" "$GITHUB_WORKSPACE/arm-init-after.c"
           grep -n 'row = 300' "$arm" | head -10
-
-      - name: Provide the symbol the arm_init band refers to
-        # boot-progress inserts the early-map block into arm_init.c, and that block calls lumia_gpt_selfcheck, which the GPT parser injector
-        # defines. The kernel job runs both; this workflow ran only the first one and the link failed with an undefined symbol. This adds the
-        # provider, not a new instrument: the parser is the repository's read-only one and the same one the deployed builds have carried.
-        run: |
-          tree="$UNIXNU_OUT/lumia950/tree"
-          python3 "$GITHUB_WORKSPACE/ci/inject-gpt-parser.py" --root "$tree" --apply
-          python3 "$GITHUB_WORKSPACE/ci/inject-gpt-parser.py" --root "$tree" --check"
 
       - name: Compile and link the kernel
         run: |
@@ -229,6 +260,9 @@ jobs:
             start-after.s
             arm-init-after.sha256
             arm-init-after.c
+            bootstrap-kernel.log
+            pthread-builder.log
+            pthread-archive.txt
             beacon-macho.json
             beacon-macho.txt
             objdump-version.txt

@@ -197,13 +197,16 @@ class DeployEarlyMapTests(unittest.TestCase):
         self.assertEqual(code, 2)
 
     def test_a_bare_drive_letter_becomes_a_volume_root(self):
+        """The argument's own path flavour is kept: a PureWindowsPath stays Windows-shaped on any host."""
         root = self.module.volume_root(pathlib.PureWindowsPath("H:"))
-        self.assertTrue(str(root).endswith("\\"), f"a bare drive must end at its root, got {root}")
+        self.assertEqual(root, pathlib.PureWindowsPath("H:/"))
+        self.assertIsInstance(root, pathlib.PureWindowsPath, "the flavour must survive the conversion")
         joined = root / "EFI/UniXNU/Payloads/kernel.macho"
+        self.assertEqual(joined, pathlib.PureWindowsPath("H:/EFI/UniXNU/Payloads/kernel.macho"))
         self.assertEqual(joined.drive, "H:", f"the join must stay on the drive, got {joined}")
-        self.assertTrue(str(joined).startswith("H:\\"), f"got {joined}")
         self.assertEqual(str(self.module.volume_root(pathlib.PureWindowsPath("D:\\backups"))), "D:\\backups")
-
+        # a POSIX path is left alone rather than reinterpreted with drive semantics
+        self.assertEqual(self.module.volume_root(pathlib.Path("/mnt/phone")), pathlib.Path("/mnt/phone"))
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 import tempfile
+import pathlib
 import unittest
 from pathlib import Path
 
@@ -128,6 +129,56 @@ class BootProgressHookTests(unittest.TestCase):
         self.assertNotIn("for (row = 8; row < 16; row++)", text, "no loop may stay at the old rows")
         self.assertNotIn("15 * stride", text, "and no bound may stay at the old last row")
         self.assertIn("--band-row", source, "the injector exposes the choice")
+
+    def test_check_catches_a_band_that_was_not_moved(self):
+        """A tree whose band still draws at rows 8..15 is not a tree for the row-300 experiment."""
+        module = self.module
+        source = (ROOT / "build" / "local" / "xnu-arm_init.c")
+        if not source.is_file():
+            self.skipTest("the cached arm_init.c is not present")
+        temporary = tempfile.mkdtemp()
+        tree = pathlib.Path(temporary) / "osfmk" / "arm"
+        tree.mkdir(parents=True)
+        (tree / "arm_init.c").write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--apply"]), 0)
+        text = (tree / "arm_init.c").read_text(encoding="utf-8")
+        self.assertIn("for (row = 300; row < 308; row++)", text)
+        self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--check"]), 0)
+        # the same tree judged for row 400 must fail: the check is about the rows, not about the marker existing
+        self.assertEqual(module.main(["--root", temporary, "--band-row", "400", "--check"]), 1)
+
+    def test_a_failed_arm_init_check_is_not_hidden_by_a_passing_bsd_check(self):
+        """The old dispatcher returned 0 when only bsd_init.c passed; a failure in any file it should check is fatal."""
+        module = self.module
+        source = (ROOT / "build" / "local" / "xnu-arm_init.c")
+        if not source.is_file():
+            self.skipTest("the cached arm_init.c is not present")
+        temporary = tempfile.mkdtemp()
+        tree = pathlib.Path(temporary) / "osfmk" / "arm"
+        tree.mkdir(parents=True)
+        (tree / "arm_init.c").write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--apply"]), 0)
+        # corrupt the band while leaving the rest of the injection intact
+        path = tree / "arm_init.c"
+        path.write_text(path.read_text(encoding="utf-8").replace("for (row = 300; row < 308; row++)",
+                                                                 "for (row = 8; row < 16; row++)", 1),
+                        encoding="utf-8")
+        self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--check"]), 1)
+
+    def test_the_gpt_self_check_is_off_unless_asked(self):
+        module = self.module
+        source = (ROOT / "build" / "local" / "xnu-arm_init.c")
+        if not source.is_file():
+            self.skipTest("the cached arm_init.c is not present")
+        temporary = tempfile.mkdtemp()
+        tree = pathlib.Path(temporary) / "osfmk" / "arm"
+        tree.mkdir(parents=True)
+        (tree / "arm_init.c").write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--apply"]), 0)
+        text = (tree / "arm_init.c").read_text(encoding="utf-8")
+        self.assertNotIn("lumia_gpt_selfcheck", text, "no parser dependency by default")
+        self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--check"]), 0)
+        self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--gpt-selfcheck", "--check"]), 1)
 
 
 if __name__ == "__main__":

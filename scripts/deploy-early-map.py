@@ -95,18 +95,20 @@ def verify_backup(original: Path, backup: Path) -> tuple[bool, str]:
 
 
 def volume_root(value: Path) -> Path:
-    """A mounted volume root as a real path.
+    """A mounted volume root as a real path, in the caller's own path flavour.
 
-    `Path("H:")` is a drive-relative path on Windows, so joining it to "EFI/UniXNU/..." produces "H:EFI/...", which resolves against whatever the
-    current directory on that drive happens to be. The gate hashes one spelling and the filesystem answers for another, and the deployment is refused
-    as "changed after the decision". A bare drive is turned into its root; anything else is left alone.
+    A bare drive is a drive-relative path: joining "H:" to "EFI/UniXNU/..." gives "H:EFI/...", which resolves against that drive's current
+    directory, so the gate hashes one spelling and the filesystem answers for another. Turning the drive into its root fixes that. The result is
+    built with the caller's path type, not the host's: a PureWindowsPath must stay Windows-shaped even when the tests run on Linux, or the drive
+    semantics are lost and the test proves nothing about the deployment.
     """
+    flavour = type(value)
     text = str(value)
     if len(text) == 2 and text[1] == ":":          # "H:"
-        return Path(text + "\\")
+        return flavour(text + "\\")
     if text.endswith(":\\") or text.endswith(":/"):
-        return Path(text)
-    return Path(value)
+        return flavour(text)
+    return flavour(value)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -96,8 +96,12 @@ SWITCHED_CALLS = {
 AFTER_VM_INIT_MARKER = (
     "\n\t/* Bring-up instrument: the VM work is done, so the console can be written. */\n"
     "\tkprintf(\"LUMIA: arm_vm_init returned, entering the rest of arm_init\\n\");\n"
-
     "\tkprintf(\"LUMIA: early map state %u\\n\", lumia_early_map_state);\n"
+)
+
+# The GPT self check is a separate instrument, with its own provider (ci/inject-gpt-parser.py). It is off by default: a bring-up experiment about
+# whether execution reaches arm_init must not fail to link because an unrelated parser is absent. Ask for it with --gpt-selfcheck.
+GPT_SELFCHECK_MARKER = (
     "\t{\n"
     "\t\textern unsigned int lumia_gpt_selfcheck(void);\n"
     "\t\tunsigned int gpt_state = lumia_gpt_selfcheck();\n"
@@ -368,7 +372,7 @@ def retarget_band(text: str, row: int) -> str:
     return text
 
 
-def apply_to(path: Path, identity: bool = False, band_row: int = 8) -> tuple[bool, str]:
+def apply_to(path: Path, identity: bool = False, band_row: int = 8, gpt_selfcheck: bool = False) -> tuple[bool, str]:
     text = path.read_text(encoding="utf-8", errors="replace")
     if MARKER in text:
         return True, "already carries the calls"
@@ -410,7 +414,8 @@ def apply_to(path: Path, identity: bool = False, band_row: int = 8) -> tuple[boo
         if BSD_INCLUDE not in text:
             anchor = "#include <arm/pmap.h>\n"
             text = text.replace(anchor, anchor + BSD_INCLUDE, 1)
-    text = text.replace(BEFORE_VM_INIT, STAGE_2 + BEFORE_VM_INIT + AFTER_VM_INIT_MARKER, 1)
+    marker = AFTER_VM_INIT_MARKER + (GPT_SELFCHECK_MARKER if gpt_selfcheck else "")
+    text = text.replace(BEFORE_VM_INIT, STAGE_2 + BEFORE_VM_INIT + marker, 1)
     for switch, call in SWITCHED_CALLS.items():
         if call not in text:
             continue
@@ -426,21 +431,77 @@ def apply_to(path: Path, identity: bool = False, band_row: int = 8) -> tuple[boo
     return True, f"patched (band rows {band_row}..{band_row + 7})"
 
 
-def check(path: Path, band_row: int = 8) -> tuple[bool, str]:
+def check(path: Path, band_row: int = 8, gpt_selfcheck: bool = False) -> tuple[bool, str]:
+    """Verify the instrument the injector now writes, in the place it writes it.
+
+    The old check looked for stage calls that no longer exist (the pre-VM stage was withdrawn because the framebuffer has no mapping there), so it
+    could report a failure for a correct tree. This checks the current design instead: the remember call, the early-map block with the band at the
+    requested rows and the matching cache cleaning and page bounds, the position inside arm_init, and whether the optional GPT call is present or
+    absent as requested.
+    """
     text = path.read_text(encoding="utf-8", errors="replace")
-    if band_row != 8 and f"for (row = {band_row}; row < {band_row + 8}; row++)" not in text:
-        return False, f"the early-map band is not at row {band_row}"
-    missing = [str(stage) for stage in (0, 1) if f"args->CommandLine, {stage})" not in text]
-    if missing:
-        return False, f"missing stage calls: {', '.join(missing)}"
     body = arm_init_body(text)
-    if body is not None and text.find("args->CommandLine, 0)") < body:
-        return False, "stage 0 is above arm_init instead of inside it"
+    if body is None:
+        return False, "skipped: no arm_init body in this copy"
+    remember = text.find("native_boot_progress_remember((void *)args->Video.v_baseAddr")
+    if remember < 0:
+        return False, "missing the remember call that records the panel"
+    if remember < body:
+        return False, "the remember call is above arm_init instead of inside it"
     platform = text.find("PE_init_platform(FALSE, args);")
-    if platform >= 0 and text.find("args->CommandLine, 0)") > platform:
-        return False, "stage 0 landed after the platform call"
+    if platform >= 0 and remember > platform:
+        return False, "the remember call landed after the platform call"
+    if "lumia_early_map_state" not in text:
+        return False, "missing the early-map block"
+    if "args->Video.v_baseAddr" not in text:
+        return False, "the early-map block does not read the video base from boot_args"
+    # the band: drawing loop, both cache-cleaning loops and the page-range bounds must agree on the row
+    drawing = f"for (row = {band_row}; row < {band_row + 8}; row++)"
+    if drawing not in text:
+        return False, f"the band is not drawn at row {band_row}"
+    if f"for (row = ({band_row} * stride) / 64; row < ({band_row + 8} * stride) / 64; row++)" not in text:
+        return False, f"the cache cleaning does not follow the band at row {band_row}"
+    if f"for (row = 16 + ({band_row} * stride) / 64; row < 16 + ({band_row + 8} * stride) / 64; row++)" not in text:
+        return False, f"the self-test cache cleaning does not follow the band at row {band_row}"
+    if f"((unsigned long)pa + {band_row} * stride) & ~4095UL" not in text:
+        return False, "the page-range start does not follow the band"
+    if f"((unsigned long)pa + {band_row + 7} * stride + width * 4 - 1) & ~4095UL" not in text:
+        return False, "the page-range end does not follow the band"
+    if band_row != 8:
+        # a stale bound hides inside a moved one as a substring ("308 * stride" contains "8 * stride"), so these are matched as whole tokens
+        for stale in (r"for \(row = 8; row < 16; row\+\+\)", r"(?<![0-9])15 \* stride", r"(?<![0-9])8 \* stride"):
+            if re.search(stale, text):
+                return False, f"a bound is still at the old row: {stale}"
+    vm = text.find("arm_vm_init(xmaxmem, args);")
+    if vm >= 0 and text.find("lumia_early_map_state") > vm:
+        return False, "the band block landed after arm_vm_init"
+    if "arm_vm_init returned" not in text:
+        return False, "missing the after-VM marker"
+    has_gpt = "lumia_gpt_selfcheck" in text
+    if gpt_selfcheck and not has_gpt:
+        return False, "the GPT self check was requested and is not in the source"
+    if not gpt_selfcheck and has_gpt:
+        return False, "the source carries the GPT self check although it was not requested"
     if "extern void native_boot_progress_stage(" not in text:
         return False, "missing the declaration"
+    return True, f"ok (band {band_row}..{band_row + 7}, gpt {'on' if gpt_selfcheck else 'off'})"
+
+
+def check_bsd(path: Path, band_row: int = 8) -> tuple[bool, str]:
+    """The post-VM console bar: the call, its stage, and the header the call needs."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if BSD_ANCHOR not in text:
+        return False, "skipped: no throttle_init() in this copy of bsd_init.c"
+    if "native_boot_progress_stage((void *)vinfo.v_baseaddr" not in text:
+        return False, "missing the third bar"
+    if ", 1);" not in text:
+        return False, "the console bar is not passed stage 1"
+    if BSD_INCLUDE not in text:
+        return False, "missing the console header include"
+    if "extern struct vc_info vinfo;" not in text:
+        return False, "missing the vinfo declaration the bar draws through"
+    if text.find("native_boot_progress_stage(") < text.find(BSD_ANCHOR):
+        return False, "the console bar landed before throttle_init() instead of at it"
     return True, "ok"
 
 
@@ -452,6 +513,9 @@ def main(argv: list[str] | None = None) -> int:
                              "loader's green block (rows 0-119) and away from the B0/B1 beacons (rows 200/202)")
     parser.add_argument("--identity", action="store_true",
                         help="also emit the identity-map probe (draws only if TTBR0 maps the panel identity)")
+    parser.add_argument("--gpt-selfcheck", action="store_true",
+                        help="also inject the GPT self check; off by default, because it needs its own provider and an "
+                             "arm_init experiment must not fail to link over an unrelated parser")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args(argv)
@@ -465,11 +529,14 @@ def main(argv: list[str] | None = None) -> int:
 
     patched = 0
     skipped = 0
+    failed = 0
     for path in files + bsd_files:
         if path.name == "bsd_init.c":
             ok, message = apply_bsd(path, args.band_row) if args.apply else check_bsd(path, args.band_row)
         else:
-            ok, message = apply_to(path, identity=args.identity, band_row=args.band_row) if args.apply else check(path, args.band_row)
+            ok, message = (apply_to(path, identity=args.identity, band_row=args.band_row,
+                                    gpt_selfcheck=args.gpt_selfcheck)
+                           if args.apply else check(path, args.band_row, args.gpt_selfcheck))
         if ok:
             print(f"ok   {path}: {message}")
             patched += 1
@@ -478,6 +545,10 @@ def main(argv: list[str] | None = None) -> int:
             skipped += 1
         else:
             print(f"FAIL {path}: {message}")
+            failed += 1
+    if failed:
+        print(f"error: {failed} source file(s) failed the check", file=sys.stderr)
+        return 1
     if patched == 0:
         print("error: no osfmk/arm/arm_init.c in this tree could be patched", file=sys.stderr)
         return 1

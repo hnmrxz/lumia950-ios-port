@@ -83,6 +83,56 @@ class XnuBeaconWorkflowTests(unittest.TestCase):
                           "install-native-bringup", "swap-loader"):
             self.assertNotIn(forbidden, self.text, f"a build workflow must not reach a device: found {forbidden}")
 
+    def test_every_run_block_is_valid_shell(self):
+        """A stray quote in a run block stops the job before any command executes; bash -n catches it here.
+
+        The check runs where the shell is a POSIX one (the validate job); on a Windows host `bash` may be the WSL stub, which is not the shell that
+        runs these blocks and answers in another encoding.
+        """
+        import shutil
+        import subprocess
+        import sys
+
+        if sys.platform.startswith("win"):
+            self.skipTest("no POSIX shell on this host; the validate job runs this check on Linux")
+        bash = shutil.which("bash")
+        if bash is None:
+            self.skipTest("bash is not installed")
+
+        blocks = []
+        current = None
+        for line in self.text.splitlines():
+            if line.strip() == "run: |":
+                current = []
+                blocks.append(current)
+                continue
+            if current is not None:
+                if line.strip() and not line.startswith("          "):
+                    current = None
+                    continue
+                current.append(line[10:] if line.startswith("          ") else "")
+        self.assertTrue(blocks, "no run blocks were found to check")
+        for index, block in enumerate(blocks):
+            script = "\n".join(block) + "\n"
+            result = subprocess.run([bash, "-n"], input=script.encode("utf-8"), capture_output=True)
+            self.assertEqual(result.returncode, 0,
+                             f"run block {index + 1} is not valid shell: {result.stderr.decode('utf-8', 'replace')[:300]}")
+
+    def test_the_bootstrap_build_reports_its_own_exit_code(self):
+        body = self.step_body("Build the records and the pthread component out of band")
+        self.assertIn("bootstrap-kernel.log", body)
+        self.assertIn("bootstrap_status=$?", body, "the command's own exit code is captured")
+        self.assertNotIn("| tail -12", body, "a tail's exit code is not the build's")
+        self.assertIn("PTHREAD_ARCHIVE", body, "only the missing archive may stop the bootstrap build")
+        self.assertIn("pthread builder exit", body)
+        self.assertIn("libpthread*.a", body)
+        self.assertIn("-size +0", body, "the archive must be non-empty, not merely present")
+
+    def test_the_band_does_not_depend_on_the_gpt_parser(self):
+        """The arm_init experiment must not fail to link over an instrument it does not need."""
+        self.assertNotIn("inject-gpt-parser", self.text)
+        self.assertIn("--band-row 300", self.step_body("Add the arm_init band, below the green block"))
+
 
 if __name__ == "__main__":
     sys.exit(unittest.main())
