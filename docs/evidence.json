@@ -1460,6 +1460,22 @@
         }
       ],
       "limits": "The photo cannot read the mapping gate: a still-red band means either the block was not reached or the gate refused to write, and no init function may be blamed until one of those is excluded"
+    },
+    {
+      "id": "m1b-per-page-cover-deploy",
+      "what": "Per-page coverage: the entry band snapshots TTBR0 and the L1/L2/L3 descriptor of each of the nine pages the band touches, after drawing and cache cleaning; the pre-VM block re-reads those pages, requires each descriptor to be bit-identical, valid, AF set and EL1-writable, and paints only the fragments inside pages that pass, with cache cleaning over exactly the written range; image SHA256 7451F8FD..., B0/B1 audit PASS, QEMU control reaches arm_vm_init, deployed through the gate",
+      "label": "kernel-linked",
+      "evidence": [
+        {
+          "label": "kernel-linked",
+          "path": "docs/hardware/m1b-pre-vm-band-experiment.md"
+        },
+        {
+          "label": "QEMU-tested",
+          "path": "scripts/qemu-beacon-check.py"
+        }
+      ],
+      "limits": "The photo result is pending one cold boot; a fully red band still cannot distinguish not reached from every page failing the check, a page-table walk fault or an invisible write"
     }
   ]
 }
