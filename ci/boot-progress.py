@@ -77,44 +77,47 @@ AFTER_CONSOLE = (
 
 # Taken inside the entry band, after its draw and cache clean: TTBR0 and the descriptor path of each page the band touched. The pre-VM
 # coverage block compares against these values, so "the mapping changed" is a comparison and not a guess.
-ENTRY_SNAPSHOT = """\t\t\t\t{
-\t\t\t\t\tunsigned long snap_first = (unsigned long)pa + row * stride;
-\t\t\t\t\tunsigned long snap_last = (unsigned long)pa + (row + 7) * stride + width * 4;
-\t\t\t\t\tunsigned long snap_page;
-\t\t\t\t\tint snap_index = 0;
-\t\t\t\t\tlumia_band_entry_ttbr0 = ttbr0;
-\t\t\t\t\tfor (snap_page = snap_first & ~4095UL; snap_page < snap_last && snap_index < LUMIA_BAND_PAGES; snap_page += 4096) {
-\t\t\t\t\t\tuint64_t *snap_l1t = (uint64_t *)((ttbr0 & ARM_TTE_TABLE_MASK) + to_va);
-\t\t\t\t\t\tuint64_t snap_l1e = snap_l1t[(snap_page >> 30) & 0x1FF];
-\t\t\t\t\t\tuint64_t snap_l2e = 0;
-\t\t\t\t\t\tuint64_t snap_l3e = 0;
-\t\t\t\t\t\tint snap_level = 0;
-\t\t\t\t\t\tif ((snap_l1e & 3) == 1) {
-\t\t\t\t\t\t\tsnap_level = 1;
-\t\t\t\t\t\t} else if ((snap_l1e & 3) == 3) {
-\t\t\t\t\t\t\tuint64_t *snap_l2t = (uint64_t *)((snap_l1e & ARM_TTE_TABLE_MASK) + to_va);
-\t\t\t\t\t\t\tsnap_l2e = snap_l2t[(snap_page >> 21) & 0x1FF];
-\t\t\t\t\t\t\tif ((snap_l2e & 3) == 1) {
-\t\t\t\t\t\t\t\tsnap_level = 2;
-\t\t\t\t\t\t\t} else if ((snap_l2e & 3) == 3) {
-\t\t\t\t\t\t\t\tuint64_t *snap_l3t = (uint64_t *)((snap_l2e & ARM_TTE_TABLE_MASK) + to_va);
-\t\t\t\t\t\t\t\tsnap_l3e = snap_l3t[(snap_page >> 12) & 0x1FF];
-\t\t\t\t\t\t\t\tif ((snap_l3e & 3) == 3) {
-\t\t\t\t\t\t\t\t\tsnap_level = 3;
-\t\t\t\t\t\t\t\t}
-\t\t\t\t\t\t\t}
-\t\t\t\t\t\t}
-\t\t\t\t\t\tlumia_band_entry_pages[snap_index] = snap_page;
-\t\t\t\t\t\tlumia_band_entry_l1[snap_index] = snap_l1e;
-\t\t\t\t\t\tlumia_band_entry_l2[snap_index] = snap_l2e;
-\t\t\t\t\t\tlumia_band_entry_l3[snap_index] = snap_l3e;
-\t\t\t\t\t\tlumia_band_entry_level[snap_index] = snap_level;
-\t\t\t\t\t\tsnap_index++;
-\t\t\t\t\t}
-\t\t\t\t\tlumia_band_entry_count = snap_index;
-\t\t\t\t\tlumia_band_entry_valid = (snap_index == LUMIA_BAND_PAGES) ? 1 : 0;
-\t\t\t\t} }
-"""
+ENTRY_SNAPSHOT = (
+    "\t\t\t\t\t{ /* snapshot the mapping the band drew through: TTBR0 and the descriptor path of every page */\n"
+    "\t\t\t\t\t\tunsigned long snap_first = (unsigned long)pa + row * stride;\n"
+    "\t\t\t\t\t\tunsigned long snap_last = (unsigned long)pa + (row + 7) * stride + width * 4;\n"
+    "\t\t\t\t\t\tunsigned long snap_page;\n"
+    "\t\t\t\t\t\tint snap_index = 0;\n"
+    "\t\t\t\t\t\tlumia_band_entry_ttbr0 = ttbr0;\n"
+    "\t\t\t\t\t\tfor (snap_page = snap_first & ~4095UL; snap_page < snap_last && snap_index < LUMIA_BAND_PAGES; snap_page += 4096) {\n"
+    "\t\t\t\t\t\t\tuint64_t *snap_l1t = (uint64_t *)((ttbr0 & ARM_TTE_TABLE_MASK) + to_va);\n"
+    "\t\t\t\t\t\t\tuint64_t snap_l1e = snap_l1t[(snap_page >> 30) & 0x1FF];\n"
+    "\t\t\t\t\t\t\tuint64_t snap_l2e = 0;\n"
+    "\t\t\t\t\t\t\tuint64_t snap_l3e = 0;\n"
+    "\t\t\t\t\t\t\tint snap_level = 0;\n"
+    "\t\t\t\t\t\t\tif ((snap_l1e & 3) == 1) {\n"
+    "\t\t\t\t\t\t\t\tsnap_level = 1;\n"
+    "\t\t\t\t\t\t\t} else if ((snap_l1e & 3) == 3) {\n"
+    "\t\t\t\t\t\t\t\tuint64_t *snap_l2t = (uint64_t *)((snap_l1e & ARM_TTE_TABLE_MASK) + to_va);\n"
+    "\t\t\t\t\t\t\t\tsnap_l2e = snap_l2t[(snap_page >> 21) & 0x1FF];\n"
+    "\t\t\t\t\t\t\t\tif ((snap_l2e & 3) == 1) {\n"
+    "\t\t\t\t\t\t\t\t\tsnap_level = 2;\n"
+    "\t\t\t\t\t\t\t\t} else if ((snap_l2e & 3) == 3) {\n"
+    "\t\t\t\t\t\t\t\t\tuint64_t *snap_l3t = (uint64_t *)((snap_l2e & ARM_TTE_TABLE_MASK) + to_va);\n"
+    "\t\t\t\t\t\t\t\t\tsnap_l3e = snap_l3t[(snap_page >> 12) & 0x1FF];\n"
+    "\t\t\t\t\t\t\t\t\tif ((snap_l3e & 3) == 3) {\n"
+    "\t\t\t\t\t\t\t\t\t\tsnap_level = 3;\n"
+    "\t\t\t\t\t\t\t\t\t}\n"
+    "\t\t\t\t\t\t\t\t}\n"
+    "\t\t\t\t\t\t\t}\n"
+    "\t\t\t\t\t\t\tlumia_band_entry_pages[snap_index] = snap_page;\n"
+    "\t\t\t\t\t\t\tlumia_band_entry_l1[snap_index] = snap_l1e;\n"
+    "\t\t\t\t\t\t\tlumia_band_entry_l2[snap_index] = snap_l2e;\n"
+    "\t\t\t\t\t\t\tlumia_band_entry_l3[snap_index] = snap_l3e;\n"
+    "\t\t\t\t\t\t\tlumia_band_entry_level[snap_index] = snap_level;\n"
+    "\t\t\t\t\t\t\tsnap_index++;\n"
+    "\t\t\t\t\t\t}\n"
+    "\t\t\t\t\t\tlumia_band_entry_count = snap_index;\n"
+    "\t\t\t\t\t\tlumia_band_entry_valid = (snap_index == LUMIA_BAND_PAGES) ? 1 : 0;\n"
+    "\t\t\t\t\t}\n"
+    "\t\t\t\t\t"
+)
+
 
 
 # The band covers eight rows of `stride` bytes; a page is 4096, so the rows cross pages and one page can hold the tail of one row and the head
