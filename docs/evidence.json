@@ -1548,6 +1548,18 @@
         }
       ],
       "limits": "The yellow band proves the snapshot's table walk returned, not that it accepted the range and not that execution reached arm_vm_init; the same-SHA QEMU run used fixture args without lumia-early-map, so it did not execute this instrument path and is only an ordinary-path control; whether the handset turns yellow is pending one cold boot"
+    },
+    {
+      "id": "m1b-yellow-witness-handset",
+      "what": "Single cold boot of ea0b4a48...: rows 300-307 are yellow and no magenta appears. The yellow band is drawn unconditionally after the whole snapshot block, so it proves the snapshot's TTBR0/descriptor walk completed and returned; and because yellow and the coverage paint use the same base, stride and rows, a coverage write to those rows would have been visible, so the absence of magenta means the coverage block performed no write. This excludes 'the snapshot walk faulted' and 'the coverage write was invisible'",
+      "label": "hardware-tested",
+      "evidence": [
+        {
+          "label": "hardware-tested",
+          "path": "docs/hardware/m1b-pre-vm-band-result.md"
+        }
+      ],
+      "limits": "Yellow is unconditional: it does not prove the snapshot accepted the range, and it does not prove execution reached arm_vm_init. Remaining branches: the snapshot refused; execution stopped in PE_init_platform or the five PE_parse_boot_argn guards; or the pre-VM gate refused. A QEMU run with the handset args (lumia-early-map plus the skips) faults at FAR 0x158 / ESR 0x96000005 with early-map state 1, the documented emulator early-map failure, so it says nothing about the handset"
     }
   ]
 }
