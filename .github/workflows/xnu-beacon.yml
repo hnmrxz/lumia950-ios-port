@@ -161,6 +161,15 @@ jobs:
           cp "$arm" "$GITHUB_WORKSPACE/arm-init-after.c"
           grep -n 'row = 300' "$arm" | head -10
 
+      - name: Provide the symbol the arm_init band refers to
+        # boot-progress inserts the early-map block into arm_init.c, and that block calls lumia_gpt_selfcheck, which the GPT parser injector
+        # defines. The kernel job runs both; this workflow ran only the first one and the link failed with an undefined symbol. This adds the
+        # provider, not a new instrument: the parser is the repository's read-only one and the same one the deployed builds have carried.
+        run: |
+          tree="$UNIXNU_OUT/lumia950/tree"
+          python3 "$GITHUB_WORKSPACE/ci/inject-gpt-parser.py" --root "$tree" --apply
+          python3 "$GITHUB_WORKSPACE/ci/inject-gpt-parser.py" --root "$tree" --check"
+
       - name: Compile and link the kernel
         run: |
           set +e
