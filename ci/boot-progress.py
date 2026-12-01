@@ -74,68 +74,160 @@ AFTER_CONSOLE = (
 # valid; it walks the current TTBR0 tables, requires every page the band touches to be a valid descriptor with AF set and to map the same physical
 # page (identity), and only then writes. It allocates nothing, modifies no table and calls nothing. The colour is orange, distinct from the
 # loader's green, B0's blue, B1's cyan and the entry band's red; the rows sit below the entry band.
+
+# Taken inside the entry band, after its draw and cache clean: TTBR0 and the descriptor path of each page the band touched. The pre-VM
+# coverage block compares against these values, so "the mapping changed" is a comparison and not a guess.
+ENTRY_SNAPSHOT = """\t\t\t\t{
+\t\t\t\t\tunsigned long snap_first = (unsigned long)pa + row * stride;
+\t\t\t\t\tunsigned long snap_last = (unsigned long)pa + (row + 7) * stride + width * 4;
+\t\t\t\t\tunsigned long snap_page;
+\t\t\t\t\tint snap_index = 0;
+\t\t\t\t\tlumia_band_entry_ttbr0 = ttbr0;
+\t\t\t\t\tfor (snap_page = snap_first & ~4095UL; snap_page < snap_last && snap_index < LUMIA_BAND_PAGES; snap_page += 4096) {
+\t\t\t\t\t\tuint64_t *snap_l1t = (uint64_t *)((ttbr0 & ARM_TTE_TABLE_MASK) + to_va);
+\t\t\t\t\t\tuint64_t snap_l1e = snap_l1t[(snap_page >> 30) & 0x1FF];
+\t\t\t\t\t\tuint64_t snap_l2e = 0;
+\t\t\t\t\t\tuint64_t snap_l3e = 0;
+\t\t\t\t\t\tint snap_level = 0;
+\t\t\t\t\t\tif ((snap_l1e & 3) == 1) {
+\t\t\t\t\t\t\tsnap_level = 1;
+\t\t\t\t\t\t} else if ((snap_l1e & 3) == 3) {
+\t\t\t\t\t\t\tuint64_t *snap_l2t = (uint64_t *)((snap_l1e & ARM_TTE_TABLE_MASK) + to_va);
+\t\t\t\t\t\t\tsnap_l2e = snap_l2t[(snap_page >> 21) & 0x1FF];
+\t\t\t\t\t\t\tif ((snap_l2e & 3) == 1) {
+\t\t\t\t\t\t\t\tsnap_level = 2;
+\t\t\t\t\t\t\t} else if ((snap_l2e & 3) == 3) {
+\t\t\t\t\t\t\t\tuint64_t *snap_l3t = (uint64_t *)((snap_l2e & ARM_TTE_TABLE_MASK) + to_va);
+\t\t\t\t\t\t\t\tsnap_l3e = snap_l3t[(snap_page >> 12) & 0x1FF];
+\t\t\t\t\t\t\t\tif ((snap_l3e & 3) == 3) {
+\t\t\t\t\t\t\t\t\tsnap_level = 3;
+\t\t\t\t\t\t\t\t}
+\t\t\t\t\t\t\t}
+\t\t\t\t\t\t}
+\t\t\t\t\t\tlumia_band_entry_pages[snap_index] = snap_page;
+\t\t\t\t\t\tlumia_band_entry_l1[snap_index] = snap_l1e;
+\t\t\t\t\t\tlumia_band_entry_l2[snap_index] = snap_l2e;
+\t\t\t\t\t\tlumia_band_entry_l3[snap_index] = snap_l3e;
+\t\t\t\t\t\tlumia_band_entry_level[snap_index] = snap_level;
+\t\t\t\t\t\tsnap_index++;
+\t\t\t\t\t}
+\t\t\t\t\tlumia_band_entry_count = snap_index;
+\t\t\t\t\tlumia_band_entry_valid = (snap_index == LUMIA_BAND_PAGES) ? 1 : 0;
+\t\t\t\t} }
+"""
+
+
+# The band covers eight rows of `stride` bytes; a page is 4096, so the rows cross pages and one page can hold the tail of one row and the head
+# of the next. This is the arithmetic the injected C walks, kept here so the check and the tests can state the page count and the fragments.
+PAGE = 4096
+
+
+def band_pages(row: int, stride: int = 4320, width: int = 1080, rows: int = 8) -> list[tuple[int, list[tuple[int, int, int]]]]:
+    """[(page_offset, [(row, first_x, last_x_exclusive), ...]), ...] for the eight-row band."""
+    first = row * stride
+    last = (row + rows - 1) * stride + width * 4
+    pages = []
+    page = first & ~(PAGE - 1)
+    while page < last:
+        fragments = []
+        for r in range(row, row + rows):
+            row_start = r * stride
+            row_end = row_start + width * 4
+            start = max(page, row_start)
+            end = min(page + PAGE, row_end)
+            if start < end:
+                fragments.append((r, (start - row_start) // 4, (end - row_start) // 4))
+        pages.append((page, fragments))
+        page += PAGE
+    return pages
+
+
 PRE_VM_BAND = """
-	/* Bring-up instrument: overwrite the entry band's own rows, and only if the mapping it recorded is still the mapping in force. */
+	/* Bring-up instrument: per page, prove the mapping the entry band used is unchanged and still EL1-writable, and only then paint that
+	 * page's fragments magenta. A page that fails keeps its red. Nothing is allocated, no table is written, no TLB operation is added. */
 	{
-		if (lumia_band_entry_valid) {
-			uint64_t band_ttbr0 = 0;
-			__asm__ volatile("mrs %0, ttbr0_el1" : "=r"(band_ttbr0));
-			if (band_ttbr0 == lumia_band_entry_ttbr0 &&
-			    lumia_band_entry_first != 0 && lumia_band_entry_last >= lumia_band_entry_first) {
-				uint64_t band_delta = (uint64_t)args->virtBase - (uint64_t)args->physBase;
-				unsigned long band_page;
-				int band_mapped = 1;
-				for (band_page = lumia_band_entry_first & ~4095UL;
-				     band_page <= (lumia_band_entry_last & ~4095UL); band_page += 4096) {
-					uint64_t *band_l1 = (uint64_t *)((band_ttbr0 & 0x0000FFFFFFFFF000ULL) + band_delta);
-					uint64_t band_l1e = band_l1[(band_page >> 30) & 0x1FF];
-					if ((band_l1e & 3) == 1) {
-						if ((band_l1e & 0x0000FFFFC0000000ULL) != (uint64_t)(band_page & 0xC0000000ULL) ||
-						    (band_l1e & (1ULL << 10)) == 0) {
-							band_mapped = 0;
-						}
-					} else if ((band_l1e & 3) == 3) {
-						uint64_t *band_l2 = (uint64_t *)((band_l1e & 0x0000FFFFFFFFF000ULL) + band_delta);
-						uint64_t band_l2e = band_l2[(band_page >> 21) & 0x1FF];
-						if ((band_l2e & 3) == 1) {
-							if ((band_l2e & 0x0000FFFFFFE00000ULL) != (uint64_t)(band_page & 0xFFE00000ULL) ||
-							    (band_l2e & (1ULL << 10)) == 0) {
-								band_mapped = 0;
-							}
-						} else if ((band_l2e & 3) == 3) {
-							uint64_t *band_l3 = (uint64_t *)((band_l2e & 0x0000FFFFFFFFF000ULL) + band_delta);
-							uint64_t band_l3e = band_l3[(band_page >> 12) & 0x1FF];
-							if ((band_l3e & 3) != 3 || (band_l3e & (1ULL << 10)) == 0 ||
-							    (band_l3e & 0x0000FFFFFFFFF000ULL) != (uint64_t)(band_page & 0x0000FFFFFFFFF000ULL)) {
-								band_mapped = 0;
-							}
-						} else {
-							band_mapped = 0;
-						}
-					} else {
-						band_mapped = 0;
-					}
-					if (!band_mapped) {
-						break;
+		uint64_t cover_ttbr0 = 0;
+		__asm__ volatile("mrs %0, ttbr0_el1" : "=r"(cover_ttbr0));
+		if (lumia_band_entry_valid && lumia_band_entry_count == LUMIA_BAND_PAGES &&
+		    cover_ttbr0 == lumia_band_entry_ttbr0) {
+			uint64_t cover_delta = (uint64_t)args->virtBase - (uint64_t)args->physBase;
+			unsigned long cover_stride = (unsigned long)args->Video.v_rowBytes;
+			unsigned long cover_width = (unsigned long)args->Video.v_width;
+			unsigned long cover_base = (unsigned long)args->Video.v_baseAddr;
+			unsigned long cover_first = cover_base + 300UL * cover_stride;
+			unsigned long cover_last = cover_base + 307UL * cover_stride + cover_width * 4;
+			unsigned long cover_written_first = 0;
+			unsigned long cover_written_last = 0;
+			int cover_i;
+			for (cover_i = 0; cover_i < LUMIA_BAND_PAGES; cover_i++) {
+				unsigned long cover_page = lumia_band_entry_pages[cover_i];
+				uint64_t *cover_l1t = (uint64_t *)((cover_ttbr0 & 0x0000FFFFFFFFF000ULL) + cover_delta);
+				uint64_t cover_l1e = cover_l1t[(cover_page >> 30) & 0x1FF];
+				uint64_t cover_l2e = 0;
+				uint64_t cover_l3e = 0;
+				uint64_t cover_desc;
+				int cover_level = lumia_band_entry_level[cover_i];
+				if (cover_l1e != lumia_band_entry_l1[cover_i]) {
+					continue;
+				}
+				if (cover_level == 2 || cover_level == 3) {
+					uint64_t *cover_l2t = (uint64_t *)((cover_l1e & 0x0000FFFFFFFFF000ULL) + cover_delta);
+					cover_l2e = cover_l2t[(cover_page >> 21) & 0x1FF];
+					if (cover_l2e != lumia_band_entry_l2[cover_i]) {
+						continue;
 					}
 				}
-				if (band_mapped) {
-					unsigned long band_stride = (unsigned long)args->Video.v_rowBytes;
-					unsigned long band_width = (unsigned long)args->Video.v_width;
-					volatile unsigned int *band_fb = (volatile unsigned int *)lumia_band_entry_first;
-					unsigned long band_r;
-					unsigned long band_c;
-					for (band_r = 0; band_r < 8; band_r++) {
-						for (band_c = 0; band_c < band_width; band_c++) {
-							band_fb[(band_r * band_stride) / 4 + band_c] = 0xFFFF80FFu;  /* BGRA magenta */
+				if (cover_level == 3) {
+					uint64_t *cover_l3t = (uint64_t *)((cover_l2e & 0x0000FFFFFFFFF000ULL) + cover_delta);
+					cover_l3e = cover_l3t[(cover_page >> 12) & 0x1FF];
+					if (cover_l3e != lumia_band_entry_l3[cover_i]) {
+						continue;
+					}
+				}
+				cover_desc = (cover_level == 3) ? cover_l3e : ((cover_level == 2) ? cover_l2e : cover_l1e);
+				/* valid, AF set, and not read-only for EL1 (AP[2] clear); equality above already proved identity and the level */
+				if ((cover_desc & 3) == 0 || (cover_desc & (1ULL << 10)) == 0 || (cover_desc & (1ULL << 7)) != 0) {
+					continue;
+				}
+				{
+					unsigned long cover_start = cover_page;
+					unsigned long cover_end = cover_page + 4096;
+					int cover_row;
+					int painted = 0;
+					for (cover_row = 0; cover_row < 8; cover_row++) {
+						unsigned long row_start = cover_base + (300UL + (unsigned long)cover_row) * cover_stride;
+						unsigned long row_end = row_start + cover_width * 4;
+						unsigned long piece_start = row_start > cover_start ? row_start : cover_start;
+						unsigned long piece_end = row_end < cover_end ? row_end : cover_end;
+						if (piece_start < piece_end && piece_start >= cover_first && piece_end <= cover_last) {
+							volatile unsigned int *piece = (volatile unsigned int *)piece_start;
+							unsigned long words = (piece_end - piece_start) / 4;
+							unsigned long word;
+							for (word = 0; word < words; word++) {
+								piece[word] = 0xFFFF80FFu;  /* BGRA magenta */
+							}
+							if (!painted) {
+								cover_written_first = piece_start;
+								cover_written_last = piece_end;
+								painted = 1;
+							} else {
+								if (piece_start < cover_written_first) {
+									cover_written_first = piece_start;
+								}
+								if (piece_end > cover_written_last) {
+									cover_written_last = piece_end;
+								}
+							}
 						}
 					}
-					for (band_r = lumia_band_entry_first / 64; band_r < (lumia_band_entry_last + 63) / 64; band_r++) {
-						unsigned long band_address = band_r * 64;
-						__asm__ volatile("dc civac, %0" :: "r"(band_address) : "memory");
-					}
-					__asm__ volatile("dsb sy" ::: "memory");
 				}
+			}
+			if (cover_written_first != 0 && cover_written_last > cover_written_first) {
+				unsigned long clean;
+				for (clean = cover_written_first & ~63UL; clean < cover_written_last; clean += 64) {
+					__asm__ volatile("dc civac, %0" :: "r"(clean) : "memory");
+				}
+				__asm__ volatile("dsb sy" ::: "memory");
 			}
 		}
 	}
@@ -277,9 +369,14 @@ EARLY_STATE = (
     "/* What the entry band drew, recorded so the pre-VM coverage block can require the mapping is unchanged. File scope:\n"
     " * the coverage block is later in arm_init, where a block-local static would not be visible. */\n"
     "static uint64_t lumia_band_entry_ttbr0;\n"
-    "static unsigned long lumia_band_entry_first;\n"
-    "static unsigned long lumia_band_entry_last;\n"
+    "static unsigned long lumia_band_entry_pages[9];\n"
+    "static uint64_t lumia_band_entry_l1[9];\n"
+    "static uint64_t lumia_band_entry_l2[9];\n"
+    "static uint64_t lumia_band_entry_l3[9];\n"
+    "static int lumia_band_entry_level[9];\n"
+    "static int lumia_band_entry_count;\n"
     "static int lumia_band_entry_valid;\n"
+    "#define LUMIA_BAND_PAGES 9\n"
     "static volatile unsigned int lumia_early_map_state = 4;\n"
     "static volatile unsigned int lumia_probe_word;\n"
     "static int lumia_token_at(const char *p, const char *want)\n"
@@ -310,7 +407,7 @@ EARLY_STATE = (
 # States: 0 drawn, 1 usable but not drawn, 2 refused, 3 bad panel arguments, 4 token absent, 6 index out of range, 7 the leaf slot holds
 # another block, 9 a block stands in the way, 30/31/32 the self-test outcomes above.
 EARLY_MAP = (
-    '\n\t/* Bring-up marker: map the framebuffer through the identity tables, then draw -- or run the self-test. */\n\t{\n\t\tconst char *line = args->CommandLine;\n\t\tint hit = 0;\n\t\tint dry_run = 0;\n\t\tint no_clean = 0;\n\t\tint no_tlbi = 0;\n\t\tint probe = 0;\n\t\tint selftest = 0;\n\t\tconst char *p = line;\n\t\twhile (*p != \'\\0\') {\n\t\t\tif (p != line && p[-1] != \' \' && p[-1] != \'\\t\') { p++; continue; }\n\t\t\tif (lumia_token_at(p, "lumia-early-map")) { hit = 1; }\n\t\t\telse if (lumia_token_at(p, "lumia-early-map-dry")) { hit = 1; dry_run = 1; }\n\t\t\telse if (lumia_token_at(p, "lumia-early-map-noclean")) { hit = 1; no_clean = 1; }\n\t\t\telse if (lumia_token_at(p, "lumia-early-map-notlbi")) { hit = 1; no_tlbi = 1; }\n\t\t\telse if (lumia_token_at(p, "lumia-early-map-probe")) { hit = 1; probe = 1; dry_run = 1; }\n\t\t\telse if (lumia_token_at(p, "lumia-early-map-selftest")) { hit = 1; selftest = 1; }\n\t\t\tp++;\n\t\t}\n\t\tif (hit) {\n\t\t\t/* The self-test exists for the branch the handset takes and the emulator does not: the framebuffer\'s gigabyte already has a\n\t\t\t * table. It points the marker at its own buffer with its own geometry, keeps sentinels in that same buffer, and reports whether\n\t\t\t * the existing-table branch was really the one taken -- a store range that overruns the buffer would break a sentinel and be\n\t\t\t * reported rather than corrupting whatever follows. */\n\t\t\tstatic uint64_t lumia_l2[ARM_PGBYTES / 8] __attribute__((aligned(ARM_PGBYTES)));\n\t\t\tstatic unsigned int lumia_test_pixels[18432] __attribute__((aligned(ARM_PGBYTES)));\n\t\t\tconst uint64_t entries = (uint64_t)(ARM_PGBYTES / 8);\n\t\t\tconst uint64_t block = (uint64_t)ARM_TT_L2_SIZE;\n\t\t\tconst uint64_t own_delta = (uint64_t)args->virtBase - (uint64_t)args->physBase;\n\t\t\tuint64_t pa = (uint64_t)args->Video.v_baseAddr;\n\t\t\tunsigned long stride = (unsigned long)args->Video.v_rowBytes;\n\t\t\tunsigned long width = (unsigned long)args->Video.v_width;\n\t\t\tunsigned long height = (unsigned long)args->Video.v_height;\n\t\t\tuint64_t block_pa;\n\t\t\tuint64_t to_va;\n\t\t\tuint64_t l2_pa;\n\t\t\tuint64_t ttbr0;\n\t\t\tuint64_t *l1;\n\t\t\tuint64_t l1_index;\n\t\t\tuint64_t l1_entry;\n\t\t\tuint64_t *l2;\n\t\t\tuint64_t l2_index;\n\t\t\tint installed = 0;\n\t\t\tint created_table = 0;\n\t\t\tint usable = 0;\n\t\t\tint drawn_via_existing = 0;\n\t\t\tif (selftest) {\n\t\t\t\tpa = (uint64_t)lumia_test_pixels - own_delta;\n\t\t\t\tstride = 4320;\n\t\t\t\twidth = 1080;\n\t\t\t\theight = 1920;\n\t\t\t}\n\t\t\tblock_pa = pa & ~(block - 1);\n\t\t\tto_va = own_delta;\n\t\t\tl2_pa = (uint64_t)lumia_l2 - to_va;\n\t\t\tlumia_early_map_state = 2;\n\t\t\t__asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr0));\n\t\t\tl1 = (uint64_t *)((ttbr0 & ARM_TTE_TABLE_MASK) + to_va);\n\t\t\tif (pa == 0 || stride == 0 || width == 0 || height == 0) {\n\t\t\t\tlumia_early_map_state = 3;\n\t\t\t} else {\n\t\t\t\tl1_index = (block_pa & ARM_TT_L1_INDEX_MASK) >> ARM_TT_L1_SHIFT;\n\t\t\t\tif (l1_index >= entries) {\n\t\t\t\t\tlumia_early_map_state = 6;\n\t\t\t\t} else {\n\t\t\t\t\tl1_entry = l1[l1_index];\n\t\t\t\t\tif ((l1_entry & 3) == 1) {\n\t\t\t\t\t\tlumia_early_map_state = (l1_entry & ARM_TTE_TABLE_MASK) <= block_pa ? 1 : 9;\n\t\t\t\t\t\tusable = (lumia_early_map_state == 1);\n\t\t\t\t\t} else {\n\t\t\t\t\t\tif ((l1_entry & 3) == 3) {\n\t\t\t\t\t\t\tl2 = (uint64_t *)((l1_entry & ARM_TTE_TABLE_MASK) + to_va);\n\t\t\t\t\t\t} else {\n\t\t\t\t\t\t\tl2 = lumia_l2;\n\t\t\t\t\t\t\tl1[l1_index] = ARM_TTE_BOOT_TABLE | (l2_pa & ARM_TTE_TABLE_MASK);\n\t\t\t\t\t\t\tcreated_table = 1;\n\t\t\t\t\t\t\t__asm__ volatile("dsb ish" ::: "memory");\n\t\t\t\t\t\t}\n\t\t\t\t\t\tl2_index = (block_pa & ARM_TT_L2_INDEX_MASK) >> ARM_TT_L2_SHIFT;\n\t\t\t\t\t\tif (l2_index >= entries) {\n\t\t\t\t\t\t\tlumia_early_map_state = 6;\n\t\t\t\t\t\t} else if (l2[l2_index] != 0 && (l2[l2_index] & 3) == 3) {\n\t\t\t\t\t\t\t/* The loader mapped this range finer than 2 MiB, so the block slot holds a table. The pages are already there: prove that\n\t\t\t\t\t\t\t * every page the band touches is a valid page descriptor with AF set, and draw through them instead of refusing. The band is\n\t\t\t\t\t\t\t * 8 rows starting at row 8, so it touches about nine pages of a 4320-byte stride. */\n\t\t\t\t\t\t\tuint64_t *l3 = (uint64_t *)((l2[l2_index] & ARM_TTE_TABLE_MASK) + to_va);\n\t\t\t\t\t\t\tunsigned long band_first = ((unsigned long)pa + 8 * stride) & ~4095UL;\n\t\t\t\t\t\t\tunsigned long band_last = ((unsigned long)pa + 15 * stride + width * 4 - 1) & ~4095UL;\n\t\t\t\t\t\t\tunsigned long page;\n\t\t\t\t\t\t\tint pages_ok = 1;\n\t\t\t\t\t\t\tfor (page = band_first; page <= band_last; page += 4096) {\n\t\t\t\t\t\t\t\tuint64_t descriptor = l3[(page >> 12) & 0x1FF];\n\t\t\t\t\t\t\t\tif ((descriptor & 3) != 3 || (descriptor & (1ULL << 10)) == 0) {\n\t\t\t\t\t\t\t\t\tpages_ok = 0;\n\t\t\t\t\t\t\t\t\tbreak;\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tlumia_early_map_state = pages_ok ? 22 : 7;\n\t\t\t\t\t\t\tusable = pages_ok;\n\t\t\t\t\t\t\tif (pages_ok) {\n\t\t\t\t\t\t\t\tdrawn_via_existing = 1;\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t} else if (l2[l2_index] != 0 && (l2[l2_index] & ARM_TTE_BLOCK_L2_MASK) != block_pa) {\n\t\t\t\t\t\t\tlumia_early_map_state = 7;\n\t\t\t\t\t\t} else {\n\t\t\t\t\t\t\tif ((l2[l2_index] & ARM_TTE_BLOCK_L2_MASK) != block_pa) {\n\t\t\t\t\t\t\t\tl2[l2_index] = ARM_TTE_BOOT_BLOCK | (block_pa & ARM_TTE_BLOCK_L2_MASK);\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tlumia_early_map_state = 1;\n\t\t\t\t\t\t\tusable = 1;\n\t\t\t\t\t\t\tinstalled = 1;\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t\tif (usable && selftest) {\n\t\t\t\tvolatile unsigned int *buffer = (volatile unsigned int *)pa;\n\t\t\t\tunsigned long row;\n\t\t\t\tunsigned long column;\n\t\t\t\tint sentinels_ok;\n\t\t\t\tfor (column = 0; column < 16; column++) {\n\t\t\t\t\tbuffer[column] = 0x5AA5C33Cu;\n\t\t\t\t\tbuffer[18400 + column] = 0xC33C5AA5u;\n\t\t\t\t}\n\t\t\t\t__asm__ volatile("dsb ish" ::: "memory");\n\t\t\t\t__asm__ volatile("tlbi vmalle1" ::: "memory");\n\t\t\t\t__asm__ volatile("dsb ish" ::: "memory");\n\t\t\t\t__asm__ volatile("isb" ::: "memory");\n\t\t\t\t/* the drawn region starts after the leading sentinel and ends well before the trailing one */\n\t\t\t\tfor (row = 8; row < 16; row++) {\n\t\t\t\t\tfor (column = 0; column < width; column++) {\n\t\t\t\t\t\tbuffer[16 + (row * stride) / 4 + column] = 0x00E03030u;\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tfor (row = 16 + (8 * stride) / 64; row < 16 + (16 * stride) / 64; row++) {\n\t\t\t\t\tunsigned long address = (unsigned long)buffer + row * 64;\n\t\t\t\t\t__asm__ volatile("dc civac, %0" :: "r"(address) : "memory");\n\t\t\t\t}\n\t\t\t\t__asm__ volatile("dsb sy" ::: "memory");\n\t\t\t\tsentinels_ok = 1;\n\t\t\t\tfor (column = 0; column < 16; column++) {\n\t\t\t\t\tif (buffer[column] != 0x5AA5C33Cu || buffer[18400 + column] != 0xC33C5AA5u) {\n\t\t\t\t\t\tsentinels_ok = 0;\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tif (!sentinels_ok) {\n\t\t\t\t\tlumia_early_map_state = 32;\n\t\t\t\t} else if (created_table) {\n\t\t\t\t\tlumia_early_map_state = 31;\n\t\t\t\t} else {\n\t\t\t\t\tlumia_early_map_state = 30;\n\t\t\t\t}\n\t\t\t}\n\t\t\tif (usable && probe) {\n\t\t\t\tlumia_probe_word = 0xA5A5A5A5u;\n\t\t\t\t*(volatile unsigned int *)pa = 0x00E03030u;\n\t\t\t\tlumia_early_map_state = 0;\n\t\t\t}\n\t\t\tif (usable && !dry_run && !selftest) {\n\t\t\t\tvolatile unsigned int *fb;\n\t\t\t\tunsigned long row;\n\t\t\t\tunsigned long column;\n\t\t\t\tif (!no_tlbi) {\n\t\t\t\t\t__asm__ volatile("dsb ish" ::: "memory");\n\t\t\t\t\t__asm__ volatile("tlbi vmalle1" ::: "memory");\n\t\t\t\t\t__asm__ volatile("dsb ish" ::: "memory");\n\t\t\t\t\t__asm__ volatile("isb" ::: "memory");\n\t\t\t\t}\n\t\t\t\tfb = (volatile unsigned int *)pa;\n\t\t\t\tlumia_band_entry_ttbr0 = ttbr0;\n\t\t\t\tlumia_band_entry_first = (unsigned long)pa + ENTRY_ROW_VALUE * stride;\n\t\t\t\tlumia_band_entry_last = (unsigned long)pa + (ENTRY_ROW_VALUE + 7) * stride + width * 4 - 1;\n\t\t\t\tlumia_band_entry_valid = 1;\n\t\t\t\tif (height > 16 && width <= 16384 && stride <= 65536) {\n\t\t\t\t\tfor (row = 8; row < 16; row++) {\n\t\t\t\t\t\tfor (column = 0; column < width; column++) {\n\t\t\t\t\t\t\tfb[(row * stride) / 4 + column] = 0x00E03030u;\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t\tif (!no_clean) {\n\t\t\t\t\t\tfor (row = (8 * stride) / 64; row < (16 * stride) / 64; row++) {\n\t\t\t\t\t\t\tunsigned long address = (unsigned long)fb + row * 64;\n\t\t\t\t\t\t\t__asm__ volatile("dc civac, %0" :: "r"(address) : "memory");\n\t\t\t\t\t\t}\n\t\t\t\t\t\t__asm__ volatile("dsb sy" ::: "memory");\n\t\t\t\t\t}\n\t\t\t\t\t/* 22 says the band went through a mapping the loader already had; 0 that the marker made one. */\n\t\t\t\t\tlumia_early_map_state = drawn_via_existing ? 22 : 0;\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n'
+    '\n\t/* Bring-up marker: map the framebuffer through the identity tables, then draw -- or run the self-test. */\n\t{\n\t\tconst char *line = args->CommandLine;\n\t\tint hit = 0;\n\t\tint dry_run = 0;\n\t\tint no_clean = 0;\n\t\tint no_tlbi = 0;\n\t\tint probe = 0;\n\t\tint selftest = 0;\n\t\tconst char *p = line;\n\t\twhile (*p != \'\\0\') {\n\t\t\tif (p != line && p[-1] != \' \' && p[-1] != \'\\t\') { p++; continue; }\n\t\t\tif (lumia_token_at(p, "lumia-early-map")) { hit = 1; }\n\t\t\telse if (lumia_token_at(p, "lumia-early-map-dry")) { hit = 1; dry_run = 1; }\n\t\t\telse if (lumia_token_at(p, "lumia-early-map-noclean")) { hit = 1; no_clean = 1; }\n\t\t\telse if (lumia_token_at(p, "lumia-early-map-notlbi")) { hit = 1; no_tlbi = 1; }\n\t\t\telse if (lumia_token_at(p, "lumia-early-map-probe")) { hit = 1; probe = 1; dry_run = 1; }\n\t\t\telse if (lumia_token_at(p, "lumia-early-map-selftest")) { hit = 1; selftest = 1; }\n\t\t\tp++;\n\t\t}\n\t\tif (hit) {\n\t\t\t/* The self-test exists for the branch the handset takes and the emulator does not: the framebuffer\'s gigabyte already has a\n\t\t\t * table. It points the marker at its own buffer with its own geometry, keeps sentinels in that same buffer, and reports whether\n\t\t\t * the existing-table branch was really the one taken -- a store range that overruns the buffer would break a sentinel and be\n\t\t\t * reported rather than corrupting whatever follows. */\n\t\t\tstatic uint64_t lumia_l2[ARM_PGBYTES / 8] __attribute__((aligned(ARM_PGBYTES)));\n\t\t\tstatic unsigned int lumia_test_pixels[18432] __attribute__((aligned(ARM_PGBYTES)));\n\t\t\tconst uint64_t entries = (uint64_t)(ARM_PGBYTES / 8);\n\t\t\tconst uint64_t block = (uint64_t)ARM_TT_L2_SIZE;\n\t\t\tconst uint64_t own_delta = (uint64_t)args->virtBase - (uint64_t)args->physBase;\n\t\t\tuint64_t pa = (uint64_t)args->Video.v_baseAddr;\n\t\t\tunsigned long stride = (unsigned long)args->Video.v_rowBytes;\n\t\t\tunsigned long width = (unsigned long)args->Video.v_width;\n\t\t\tunsigned long height = (unsigned long)args->Video.v_height;\n\t\t\tuint64_t block_pa;\n\t\t\tuint64_t to_va;\n\t\t\tuint64_t l2_pa;\n\t\t\tuint64_t ttbr0;\n\t\t\tuint64_t *l1;\n\t\t\tuint64_t l1_index;\n\t\t\tuint64_t l1_entry;\n\t\t\tuint64_t *l2;\n\t\t\tuint64_t l2_index;\n\t\t\tint installed = 0;\n\t\t\tint created_table = 0;\n\t\t\tint usable = 0;\n\t\t\tint drawn_via_existing = 0;\n\t\t\tif (selftest) {\n\t\t\t\tpa = (uint64_t)lumia_test_pixels - own_delta;\n\t\t\t\tstride = 4320;\n\t\t\t\twidth = 1080;\n\t\t\t\theight = 1920;\n\t\t\t}\n\t\t\tblock_pa = pa & ~(block - 1);\n\t\t\tto_va = own_delta;\n\t\t\tl2_pa = (uint64_t)lumia_l2 - to_va;\n\t\t\tlumia_early_map_state = 2;\n\t\t\t__asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr0));\n\t\t\tl1 = (uint64_t *)((ttbr0 & ARM_TTE_TABLE_MASK) + to_va);\n\t\t\tif (pa == 0 || stride == 0 || width == 0 || height == 0) {\n\t\t\t\tlumia_early_map_state = 3;\n\t\t\t} else {\n\t\t\t\tl1_index = (block_pa & ARM_TT_L1_INDEX_MASK) >> ARM_TT_L1_SHIFT;\n\t\t\t\tif (l1_index >= entries) {\n\t\t\t\t\tlumia_early_map_state = 6;\n\t\t\t\t} else {\n\t\t\t\t\tl1_entry = l1[l1_index];\n\t\t\t\t\tif ((l1_entry & 3) == 1) {\n\t\t\t\t\t\tlumia_early_map_state = (l1_entry & ARM_TTE_TABLE_MASK) <= block_pa ? 1 : 9;\n\t\t\t\t\t\tusable = (lumia_early_map_state == 1);\n\t\t\t\t\t} else {\n\t\t\t\t\t\tif ((l1_entry & 3) == 3) {\n\t\t\t\t\t\t\tl2 = (uint64_t *)((l1_entry & ARM_TTE_TABLE_MASK) + to_va);\n\t\t\t\t\t\t} else {\n\t\t\t\t\t\t\tl2 = lumia_l2;\n\t\t\t\t\t\t\tl1[l1_index] = ARM_TTE_BOOT_TABLE | (l2_pa & ARM_TTE_TABLE_MASK);\n\t\t\t\t\t\t\tcreated_table = 1;\n\t\t\t\t\t\t\t__asm__ volatile("dsb ish" ::: "memory");\n\t\t\t\t\t\t}\n\t\t\t\t\t\tl2_index = (block_pa & ARM_TT_L2_INDEX_MASK) >> ARM_TT_L2_SHIFT;\n\t\t\t\t\t\tif (l2_index >= entries) {\n\t\t\t\t\t\t\tlumia_early_map_state = 6;\n\t\t\t\t\t\t} else if (l2[l2_index] != 0 && (l2[l2_index] & 3) == 3) {\n\t\t\t\t\t\t\t/* The loader mapped this range finer than 2 MiB, so the block slot holds a table. The pages are already there: prove that\n\t\t\t\t\t\t\t * every page the band touches is a valid page descriptor with AF set, and draw through them instead of refusing. The band is\n\t\t\t\t\t\t\t * 8 rows starting at row 8, so it touches about nine pages of a 4320-byte stride. */\n\t\t\t\t\t\t\tuint64_t *l3 = (uint64_t *)((l2[l2_index] & ARM_TTE_TABLE_MASK) + to_va);\n\t\t\t\t\t\t\tunsigned long band_first = ((unsigned long)pa + 8 * stride) & ~4095UL;\n\t\t\t\t\t\t\tunsigned long band_last = ((unsigned long)pa + 15 * stride + width * 4 - 1) & ~4095UL;\n\t\t\t\t\t\t\tunsigned long page;\n\t\t\t\t\t\t\tint pages_ok = 1;\n\t\t\t\t\t\t\tfor (page = band_first; page <= band_last; page += 4096) {\n\t\t\t\t\t\t\t\tuint64_t descriptor = l3[(page >> 12) & 0x1FF];\n\t\t\t\t\t\t\t\tif ((descriptor & 3) != 3 || (descriptor & (1ULL << 10)) == 0) {\n\t\t\t\t\t\t\t\t\tpages_ok = 0;\n\t\t\t\t\t\t\t\t\tbreak;\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tlumia_early_map_state = pages_ok ? 22 : 7;\n\t\t\t\t\t\t\tusable = pages_ok;\n\t\t\t\t\t\t\tif (pages_ok) {\n\t\t\t\t\t\t\t\tdrawn_via_existing = 1;\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t} else if (l2[l2_index] != 0 && (l2[l2_index] & ARM_TTE_BLOCK_L2_MASK) != block_pa) {\n\t\t\t\t\t\t\tlumia_early_map_state = 7;\n\t\t\t\t\t\t} else {\n\t\t\t\t\t\t\tif ((l2[l2_index] & ARM_TTE_BLOCK_L2_MASK) != block_pa) {\n\t\t\t\t\t\t\t\tl2[l2_index] = ARM_TTE_BOOT_BLOCK | (block_pa & ARM_TTE_BLOCK_L2_MASK);\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tlumia_early_map_state = 1;\n\t\t\t\t\t\t\tusable = 1;\n\t\t\t\t\t\t\tinstalled = 1;\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t\tif (usable && selftest) {\n\t\t\t\tvolatile unsigned int *buffer = (volatile unsigned int *)pa;\n\t\t\t\tunsigned long row;\n\t\t\t\tunsigned long column;\n\t\t\t\tint sentinels_ok;\n\t\t\t\tfor (column = 0; column < 16; column++) {\n\t\t\t\t\tbuffer[column] = 0x5AA5C33Cu;\n\t\t\t\t\tbuffer[18400 + column] = 0xC33C5AA5u;\n\t\t\t\t}\n\t\t\t\t__asm__ volatile("dsb ish" ::: "memory");\n\t\t\t\t__asm__ volatile("tlbi vmalle1" ::: "memory");\n\t\t\t\t__asm__ volatile("dsb ish" ::: "memory");\n\t\t\t\t__asm__ volatile("isb" ::: "memory");\n\t\t\t\t/* the drawn region starts after the leading sentinel and ends well before the trailing one */\n\t\t\t\tfor (row = 8; row < 16; row++) {\n\t\t\t\t\tfor (column = 0; column < width; column++) {\n\t\t\t\t\t\tbuffer[16 + (row * stride) / 4 + column] = 0x00E03030u;\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tfor (row = 16 + (8 * stride) / 64; row < 16 + (16 * stride) / 64; row++) {\n\t\t\t\t\tunsigned long address = (unsigned long)buffer + row * 64;\n\t\t\t\t\t__asm__ volatile("dc civac, %0" :: "r"(address) : "memory");\n\t\t\t\t}\n\t\t\t\t__asm__ volatile("dsb sy" ::: "memory");\n\t\t\t\tsentinels_ok = 1;\n\t\t\t\tfor (column = 0; column < 16; column++) {\n\t\t\t\t\tif (buffer[column] != 0x5AA5C33Cu || buffer[18400 + column] != 0xC33C5AA5u) {\n\t\t\t\t\t\tsentinels_ok = 0;\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tif (!sentinels_ok) {\n\t\t\t\t\tlumia_early_map_state = 32;\n\t\t\t\t} else if (created_table) {\n\t\t\t\t\tlumia_early_map_state = 31;\n\t\t\t\t} else {\n\t\t\t\t\tlumia_early_map_state = 30;\n\t\t\t\t}\n\t\t\t}\n\t\t\tif (usable && probe) {\n\t\t\t\tlumia_probe_word = 0xA5A5A5A5u;\n\t\t\t\t*(volatile unsigned int *)pa = 0x00E03030u;\n\t\t\t\tlumia_early_map_state = 0;\n\t\t\t}\n\t\t\tif (usable && !dry_run && !selftest) {\n\t\t\t\tvolatile unsigned int *fb;\n\t\t\t\tunsigned long row;\n\t\t\t\tunsigned long column;\n\t\t\t\tif (!no_tlbi) {\n\t\t\t\t\t__asm__ volatile("dsb ish" ::: "memory");\n\t\t\t\t\t__asm__ volatile("tlbi vmalle1" ::: "memory");\n\t\t\t\t\t__asm__ volatile("dsb ish" ::: "memory");\n\t\t\t\t\t__asm__ volatile("isb" ::: "memory");\n\t\t\t\t}\n\t\t\t\tfb = (volatile unsigned int *)pa;\n\t\t\t\tif (height > 16 && width <= 16384 && stride <= 65536) {\n\t\t\t\t\tfor (row = 8; row < 16; row++) {\n\t\t\t\t\t\tfor (column = 0; column < width; column++) {\n\t\t\t\t\t\t\tfb[(row * stride) / 4 + column] = 0x00E03030u;\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t\tif (!no_clean) {\n\t\t\t\t\t\tfor (row = (8 * stride) / 64; row < (16 * stride) / 64; row++) {\n\t\t\t\t\t\t\tunsigned long address = (unsigned long)fb + row * 64;\n\t\t\t\t\t\t\t__asm__ volatile("dc civac, %0" :: "r"(address) : "memory");\n\t\t\t\t\t\t}\n\t\t\t\t\t\t__asm__ volatile("dsb sy" ::: "memory");\n\t\t\t\t\t}\n\t\t\t\t\t/* 22 says the band went through a mapping the loader already had; 0 that the marker made one. */\n\t\t\t\t\tlumia_early_map_state = drawn_via_existing ? 22 : 0;\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n'
 )
 
 # A last-resort probe for a frame that never changes: draw the band under the assumption that TTBR0 is an identity map, reading nothing from
@@ -501,6 +598,11 @@ def apply_to(path: Path, identity: bool = False, band_row: int = 8, gpt_selfchec
             text = text.replace(anchor, anchor + BSD_INCLUDE, 1)
     marker = AFTER_VM_INIT_MARKER + (GPT_SELFCHECK_MARKER if gpt_selfcheck else "")
     before = pre_vm_band() if pre_vm_cover else ""
+    if pre_vm_cover and "snap_index" not in text:
+        state = "lumia_early_map_state = drawn_via_existing ? 22 : 0;"
+        if state not in text:
+            return False, "skipped: no band state assignment to hang the mapping snapshot on"
+        text = text.replace(state, ENTRY_SNAPSHOT + state, 1)
     text = text.replace(BEFORE_VM_INIT, STAGE_2 + before + BEFORE_VM_INIT + marker, 1)
     for switch, call in SWITCHED_CALLS.items():
         if call not in text:
@@ -562,7 +664,7 @@ def check(path: Path, band_row: int = 8, gpt_selfcheck: bool = False, pre_vm_cov
     if vm >= 0 and text.find("lumia_early_map_state") > vm:
         return False, "the band block landed after arm_vm_init"
     if pre_vm_cover:
-        start = text.find("overwrite the entry band")
+        start = text.find("per page, prove the mapping")
         if start < 0:
             return False, "the pre-VM coverage block is missing"
         stop = text.find("arm_vm_init(xmaxmem, args);", start)
@@ -571,12 +673,17 @@ def check(path: Path, band_row: int = 8, gpt_selfcheck: bool = False, pre_vm_cov
         block = text[start:stop]
         if "0xFFFF80FFu" not in block:
             return False, "the pre-VM coverage block does not write the magenta value"
-        if "lumia_band_entry_first" not in block or "lumia_band_entry_last" not in block:
-            return False, "the pre-VM coverage block does not use the rows the entry band recorded"
+        if "lumia_band_entry_pages[cover_i]" not in block or "cover_first" not in block:
+            return False, "the pre-VM coverage block does not use the pages the entry band recorded"
+        if len(band_pages(band_row)) != 9:
+            return False, "the band does not cover nine pages with these panel parameters"
+        if "for (cover_row = 0; cover_row < 8; cover_row++)" not in block:
+            return False, "the pre-VM coverage block does not use the pages the entry band recorded"
         if re.search(r"band_row\s*=\s*\d+", block):
             return False, "the pre-VM coverage block chooses its own row instead of covering the entry band's"
-        for required in ("band_ttbr0 == lumia_band_entry_ttbr0", "lumia_band_entry_valid", "ttbr0_el1",
-                         "dc civac", "band_mapped", "1ULL << 10"):
+        for required in ("cover_ttbr0 == lumia_band_entry_ttbr0", "lumia_band_entry_valid", "ttbr0_el1",
+                         "dc civac", "cover_written_first", "1ULL << 10",
+                         "cover_l1e != lumia_band_entry_l1[cover_i]"):
             if required not in block:
                 return False, f"the pre-VM coverage block is missing its mapping gate: {required}"
         for forbidden in ("kprintf", "PE_parse_boot_argn", "lumia_gpt_selfcheck"):
@@ -585,11 +692,11 @@ def check(path: Path, band_row: int = 8, gpt_selfcheck: bool = False, pre_vm_cov
         for table in ("band_l1", "band_l2", "band_l3"):
             if re.search(rf"{table}\[[^\]]*\]\s*=", block):
                 return False, f"the pre-VM coverage block must not modify {table}"
-        if "lumia_band_entry_ttbr0 = ttbr0;" not in text:
-            return False, "the entry band does not record its TTBR0"
-        if f"lumia_band_entry_first = (unsigned long)pa + {band_row} * stride;" not in text:
-            return False, "the entry band does not record the rows it drew"
-    elif "overwrite the entry band" in text:
+        if "lumia_band_entry_pages[snap_index] = snap_page;" not in text:
+            return False, "the entry band does not record the page descriptors it drew through"
+        if "snap_index == LUMIA_BAND_PAGES" not in text:
+            return False, "the entry band does not require all nine pages to be recorded"
+    elif "per page, prove the mapping" in text:
         return False, "the source carries the pre-VM coverage block although it was not requested"
     if "arm_vm_init returned" not in text:
         return False, "missing the after-VM marker"

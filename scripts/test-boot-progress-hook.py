@@ -181,8 +181,19 @@ class BootProgressHookTests(unittest.TestCase):
         self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--check"]), 0)
         self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--gpt-selfcheck", "--check"]), 1)
 
-    def test_the_pre_vm_cover_uses_the_entry_rows_behind_a_mapping_gate(self):
-        """The coverage block must overwrite the entry band's own rows, and only when the mapping it recorded is still in force."""
+    def test_the_band_geometry_is_nine_pages_with_cross_row_fragments(self):
+        """stride 4320 > 4096, so the eight rows cross nine pages and one page holds two fragments."""
+        pages = self.module.band_pages(300)
+        self.assertEqual(len(pages), 9)
+        offsets = [page for page, _ in pages]
+        self.assertEqual(offsets[0], 300 * 4320 & ~4095)
+        self.assertEqual(pages[0][1], [(300, 0, 608)])
+        self.assertEqual(pages[1][1], [(300, 608, 1080), (301, 0, 552)])
+        self.assertEqual(pages[-1][1], [(307, 216, 1080)])
+        total = sum(end - start for _, fragments in pages for _, start, end in fragments)
+        self.assertEqual(total, 8 * 1080, "every pixel of the eight rows is covered exactly once")
+
+    def test_the_pre_vm_cover_compares_each_page_and_paints_only_verified_ones(self):
         module = self.module
         source = (ROOT / "build" / "local" / "xnu-arm_init.c")
         if not source.is_file():
@@ -194,24 +205,30 @@ class BootProgressHookTests(unittest.TestCase):
         path.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
         self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover", "--apply"]), 0)
         text = path.read_text(encoding="utf-8")
-        # the entry side records what the coverage side compares against
-        self.assertIn("lumia_band_entry_ttbr0 = ttbr0;", text)
-        self.assertIn("lumia_band_entry_first = (unsigned long)pa + 300 * stride;", text)
-        self.assertIn("lumia_band_entry_last = (unsigned long)pa + (300 + 7) * stride + width * 4 - 1;", text)
-        # the coverage side covers those rows, not a row of its own
-        start = text.index("overwrite the entry band")
+        # the entry side records TTBR0 and the descriptor path of each page, after the draw
+        self.assertIn("lumia_band_entry_pages[snap_index] = snap_page;", text)
+        self.assertIn("lumia_band_entry_l1[snap_index] = snap_l1e;", text)
+        self.assertIn("lumia_band_entry_l2[snap_index] = snap_l2e;", text)
+        self.assertIn("lumia_band_entry_l3[snap_index] = snap_l3e;", text)
+        self.assertIn("snap_index == LUMIA_BAND_PAGES", text)
+        # the coverage side compares the recorded descriptors, requires EL1 write, and paints per page
+        start = text.index("per page, prove the mapping")
         block = text[start:text.index("arm_vm_init(xmaxmem, args);", start)]
-        self.assertIn("0xFFFF80FFu", block)
-        self.assertIn("lumia_band_entry_first", block)
-        self.assertIn("lumia_band_entry_last", block)
-        self.assertIsNone(re.search(r"band_row\s*=\s*\d+", block), "the block must not choose its own row")
-        for required in ("band_ttbr0 == lumia_band_entry_ttbr0", "lumia_band_entry_valid", "ttbr0_el1", "dc civac",
-                         "band_mapped", "1ULL << 10"):
-            self.assertIn(required, block)
-        for forbidden in ("kprintf", "PE_parse_boot_argn", "lumia_gpt_selfcheck"):
-            self.assertNotIn(forbidden, block)
+        for required in ("cover_l1e != lumia_band_entry_l1[cover_i]",
+                         "cover_l2e != lumia_band_entry_l2[cover_i]",
+                         "cover_l3e != lumia_band_entry_l3[cover_i]",
+                         "cover_desc & (1ULL << 7)",
+                         "cover_desc & (1ULL << 10)",
+                         "0xFFFF80FFu",
+                         "cover_written_first",
+                         "dc civac",
+                         "for (cover_row = 0; cover_row < 8; cover_row++)"):
+            self.assertIn(required, block, f"missing {required}")
+        self.assertNotIn("kprintf", block)
+        self.assertNotIn("PE_parse_boot_argn", block)
+        for table in ("cover_l1t", "cover_l2t", "cover_l3t"):
+            self.assertIsNone(re.search(rf"{table}\[[^\]]*\]\s*=", block), f"the block must not modify {table}")
         self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover", "--check"]), 0)
-        # a tree carrying the block fails when it was not requested, and the coverage is judged against the entry rows
         self.assertEqual(module.main(["--root", temporary, "--band-row", "300", "--check"]), 1)
 
 
