@@ -469,7 +469,11 @@ class GeneratedSnapshotTests(unittest.TestCase):
         work = pathlib.Path(tempfile.mkdtemp())
         source = work / "yellow.c"
         executable = work / "yellow"
-        source.write_text(YELLOW_HARNESS % {"block": block}, encoding="utf-8")
+        # `dc civac`/`dsb sy` are AArch64 instructions: a host x86 gcc assembler rejects them. They are verified as text
+        # above and compiled for the target by the kernel build (clang, AArch64). What this harness executes is the store
+        # loop, which is architecture-neutral C -- so the host copy drops only the asm lines.
+        local = "\n".join("" if "__asm__" in line else line for line in block.splitlines())
+        source.write_text(YELLOW_HARNESS % {"block": local}, encoding="utf-8")
         compiled = subprocess.run([compiler, "-std=c99", "-O0", "-o", str(executable), str(source)],
                                   capture_output=True, text=True)
         self.assertEqual(compiled.returncode, 0,
