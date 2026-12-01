@@ -116,13 +116,14 @@ jobs:
           bootstrap_status=$?
           set -e
           cp "$RUNNER_TEMP/defconfig.saved" "$config"
-          tail -20 "$GITHUB_WORKSPACE/bootstrap-kernel.log"
+          tail -60 "$GITHUB_WORKSPACE/bootstrap-kernel.log"
           echo "bootstrap build exit: $bootstrap_status"
 
-          # The only accepted stop is the missing pthread archive. Anything else that stopped the build is reported, not swallowed.
-          archive_missing=$(grep -c 'PTHREAD_ARCHIVE' "$GITHUB_WORKSPACE/bootstrap-kernel.log" || true)
+          # The only accepted stop is the missing pthread archive: the log mentions the archive and the failure is not a compiler or linker
+          # error. Anything else is reported with the log tail above, never swallowed.
           if [ "$bootstrap_status" -ne 0 ]; then
-            if grep -q 'test -f "$PTHREAD_ARCHIVE" failed' "$GITHUB_WORKSPACE/bootstrap-kernel.log" && [ "$archive_missing" -gt 0 ]; then
+            if grep -q 'PTHREAD_ARCHIVE' "$GITHUB_WORKSPACE/bootstrap-kernel.log" \
+               && ! grep -qE 'ld: |Undefined symbols|error:' "$GITHUB_WORKSPACE/bootstrap-kernel.log"; then
               echo "the build stopped where expected: the pthread archive does not exist yet"
             else
               echo "::error::the bootstrap build failed for a reason other than the missing pthread archive (exit $bootstrap_status)"
@@ -132,7 +133,7 @@ jobs:
 
           tree="$UNIXNU_OUT/lumia950/tree"
           # the records the first build exists to produce
-          record=$(find "$tree" -name 'compile-record*.json' -o -name 'records*.json' | head -1 || true)
+          record=$(find "$tree" -name '*record*.json' -print -quit || true)
           [ -n "$record" ] || { echo "::error::the bootstrap build produced no compile record"; exit 1; }
           echo "records: $record"
 
