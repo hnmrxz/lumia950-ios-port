@@ -1519,7 +1519,19 @@
           "path": "scripts/qemu-beacon-check.py"
         }
       ],
-      "limits": "Rows 0x4d2f00 and 0x4d50c0 sit below QEMU's RAM base, so B0/B1 memory is explicitly not observable there and emulation says nothing about the handset framebuffer mapping; whether the coverage block paints is pending one cold boot"
+      "limits": "The image's single cold boot is all red (see m1b-per-page-cover-fix-handset); rows 0x4d2f00 and 0x4d50c0 sit below QEMU's RAM base, so B0/B1 memory is explicitly not observable there and emulation says nothing about the handset framebuffer mapping"
+    },
+    {
+      "id": "m1b-per-page-cover-fix-handset",
+      "what": "Single cold boot of the fixed per-page coverage image (aab3d27c...): the entry red band at rows 300-307 is still red and no magenta appears anywhere, with the loader green block and the B0/B1 beacon line unchanged; the 7451F8FD instrument defect (snapshot range from the cache-cleaning loop's row) is fixed and verified in the generated C and the disassembly, so this result is no longer explained by it",
+      "label": "hardware-tested",
+      "evidence": [
+        {
+          "label": "hardware-tested",
+          "path": "docs/hardware/m1b-pre-vm-band-result.md"
+        }
+      ],
+      "limits": "All red still cannot separate five cases: a fault inside the entry snapshot's table walk, a snapshot that refused, a stop before the coverage block (PE_init_platform or the five PE_parse_boot_argn guards), a strict gate refusal, or an invisible write. The same-SHA QEMU control ran the fixture args without lumia-early-map, so it did not execute the early-map, snapshot or coverage code at all"
     }
   ]
 }
