@@ -317,7 +317,7 @@ def arm_init_body(text: str):
     return match.end()
 
 
-def apply_bsd(path: Path) -> tuple[bool, str]:
+def apply_bsd(path: Path, band_row: int = 8) -> tuple[bool, str]:
     text = path.read_text(encoding="utf-8", errors="replace")
     if "native_boot_progress_stage((void *)vinfo.v_baseaddr" in text:
         return True, "already carries the third bar"
@@ -333,7 +333,7 @@ def apply_bsd(path: Path) -> tuple[bool, str]:
     return True, f"patched (band rows {band_row}..{band_row + 7})"
 
 
-def check_bsd(path: Path) -> tuple[bool, str]:
+def check_bsd(path: Path, band_row: int = 8) -> tuple[bool, str]:
     text = path.read_text(encoding="utf-8", errors="replace")
     if "native_boot_progress_stage((void *)vinfo.v_baseaddr" not in text:
         if BSD_ANCHOR not in text:
@@ -421,8 +421,9 @@ def apply_to(path: Path, identity: bool = False, band_row: int = 8) -> tuple[boo
             "\t}\n" % (switch, switch, call)
         )
         text = text.replace(call, guard, 1)
+    text = retarget_band(text, band_row)
     path.write_text(text, encoding="utf-8")
-    return True, "patched"
+    return True, f"patched (band rows {band_row}..{band_row + 7})"
 
 
 def check(path: Path, band_row: int = 8) -> tuple[bool, str]:
@@ -466,9 +467,9 @@ def main(argv: list[str] | None = None) -> int:
     skipped = 0
     for path in files + bsd_files:
         if path.name == "bsd_init.c":
-            ok, message = apply_bsd(path) if args.apply else check_bsd(path)
+            ok, message = apply_bsd(path, args.band_row) if args.apply else check_bsd(path, args.band_row)
         else:
-            ok, message = apply_to(path, identity=args.identity) if args.apply else check(path, args.band_row)
+            ok, message = apply_to(path, identity=args.identity, band_row=args.band_row) if args.apply else check(path, args.band_row)
         if ok:
             print(f"ok   {path}: {message}")
             patched += 1
