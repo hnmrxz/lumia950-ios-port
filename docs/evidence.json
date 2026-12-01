@@ -1396,6 +1396,22 @@
         }
       ],
       "limits": "Proves execution entered arm_init and reached the band block before PE_init_platform; says nothing about PE_init_platform itself, arm_vm_init, boot_args parsing or BSD, and the identification is photographic (position, colour, width)"
+    },
+    {
+      "id": "m1b-pre-vm-band-deploy",
+      "what": "Plan A: the same B0/B1 entry beacons and the entry band at rows 300-307, plus a second band immediately before arm_vm_init at rows 310-317 that walks the current TTBR0 tables and draws only when every page it touches is valid identity with AF set, compiled and linked into one image (SHA256 AD0D1448...), audited for B0/B1, checked under QEMU at the same hash (arm_vm_init reached, both beacon stores correct), and deployed through the gate with an external hash-named backup",
+      "label": "kernel-linked",
+      "evidence": [
+        {
+          "label": "kernel-linked",
+          "path": "docs/hardware/m1b-pre-vm-band-experiment.md"
+        },
+        {
+          "label": "QEMU-tested",
+          "path": "scripts/qemu-beacon-check.py"
+        }
+      ],
+      "limits": "Whether the orange band appears is the pending single cold boot; emulation does not decide it, and the block deliberately refuses to draw when the pages are not mapped"
     }
   ]
 }
