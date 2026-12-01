@@ -196,8 +196,8 @@ class BootProgressHookTests(unittest.TestCase):
         text = path.read_text(encoding="utf-8")
         # the entry side records what the coverage side compares against
         self.assertIn("lumia_band_entry_ttbr0 = ttbr0;", text)
-        self.assertIn("lumia_band_entry_first = (unsigned long)pa + band_row * stride;", text)
-        self.assertIn("lumia_band_entry_last = (unsigned long)pa + (band_row + 7) * stride + width * 4 - 1;", text)
+        self.assertIn("lumia_band_entry_first = (unsigned long)pa + 300 * stride;", text)
+        self.assertIn("lumia_band_entry_last = (unsigned long)pa + (300 + 7) * stride + width * 4 - 1;", text)
         # the coverage side covers those rows, not a row of its own
         start = text.index("overwrite the entry band")
         block = text[start:text.index("arm_vm_init(xmaxmem, args);", start)]
