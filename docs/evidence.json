@@ -1576,6 +1576,18 @@
         }
       ],
       "limits": "Build and deployment evidence only: the handset photograph is pending one cold boot. The same-SHA QEMU run uses fixture args without lumia-early-map, so it is an ordinary-path control and does not exercise any of the three witnesses; cyan appearing would still not identify which skip guard, if any, is at fault"
+    },
+    {
+      "id": "m1b-round5-differential",
+      "what": "Controlled differential on the same handset, configuration and boot arguments, replacing only kernel.macho: the Round 5 image ea0b4a48... shows the yellow band again, while the Round 6 image f720de43... leaves the UniXNU menu on screen with no kernel colour. Since Round 5 reaches the band in the same environment, the Round 6 image has a regression; the boot-flow explanation is weakened",
+      "label": "hardware-tested",
+      "evidence": [
+        {
+          "label": "hardware-tested",
+          "path": "docs/hardware/m1b-pre-vm-band-result.md"
+        }
+      ],
+      "limits": "The Round 6 observation is a static menu photograph: whether a yellow band appeared briefly before the menu returned, and whether the phone reset, were not recorded. The regression is confirmed but its location is not: it is either before the yellow band (entry, layout or load) or in the added post-yellow code"
     }
   ]
 }
