@@ -30,9 +30,9 @@ jobs:
       UNIXNU_LIBPTHREAD_COMMIT: ba8e1488a0e6848b710c5daad2e226f66cfed656
       PYTHONPATH: ${{ github.workspace }}/ci-tools
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: UniXNU/UniXNU
           ref: 1a01c2afa197d975d04da892325c56b6b14aaecb
