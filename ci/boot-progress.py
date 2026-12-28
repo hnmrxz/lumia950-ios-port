@@ -870,7 +870,10 @@ def retarget_band(text: str, row: int) -> str:
 
 
 def apply_to(path: Path, identity: bool = False, band_row: int = 8, gpt_selfcheck: bool = False,
-             pre_vm_cover: bool = False, status_only: bool = False) -> tuple[bool, str]:
+             pre_vm_cover: bool = False, status_only: bool = False, cyan_only: bool = False,
+             magenta_only: bool = False) -> tuple[bool, str]:
+    if sum((status_only, cyan_only, magenta_only)) > 1:
+        return False, "skipped: choose at most one isolation variant"
     text = path.read_text(encoding="utf-8", errors="replace")
     if MARKER in text:
         return True, "already carries the calls"
@@ -913,14 +916,16 @@ def apply_to(path: Path, identity: bool = False, band_row: int = 8, gpt_selfchec
             anchor = "#include <arm/pmap.h>\n"
             text = text.replace(anchor, anchor + BSD_INCLUDE, 1)
     marker = AFTER_VM_INIT_MARKER + (GPT_SELFCHECK_MARKER if gpt_selfcheck else "")
-    before = (pre_vm_band_v1() if status_only else pre_vm_band()) if pre_vm_cover else ""
+    before = (pre_vm_band_v1() if (status_only or cyan_only) else pre_vm_band()) if pre_vm_cover else ""
     if pre_vm_cover and "snap_index" not in text:
         state = "lumia_early_map_state = drawn_via_existing ? 22 : 0;"
         if state not in text:
             return False, "skipped: no band state assignment to hang the mapping snapshot on"
-        text = text.replace(state, entry_snapshot(band_row) + entry_yellow_band(band_row)
-                            + entry_status_segment(band_row) + state, 1)
-    if pre_vm_cover and not status_only:
+        entry = entry_snapshot(band_row) + entry_yellow_band(band_row)
+        if not (cyan_only or magenta_only):
+            entry += entry_status_segment(band_row)
+        text = text.replace(state, entry + state, 1)
+    if pre_vm_cover and not (status_only or magenta_only):
         # The cyan witness goes between the platform call and the lumia-early-bar boot-argument check: a
         # PE_parse_boot_argn call must not sit between PE_init_platform returning and the witness.
         pair = PLATFORM_CALL + EARLY_BAR
@@ -944,7 +949,9 @@ def apply_to(path: Path, identity: bool = False, band_row: int = 8, gpt_selfchec
 
 
 def check(path: Path, band_row: int = 8, gpt_selfcheck: bool = False, pre_vm_cover: bool = False,
-          status_only: bool = False) -> tuple[bool, str]:
+          status_only: bool = False, cyan_only: bool = False, magenta_only: bool = False) -> tuple[bool, str]:
+    if sum((status_only, cyan_only, magenta_only)) > 1:
+        return False, "choose at most one isolation variant"
     """Verify the instrument the injector now writes, in the place it writes it.
 
     The old check looked for stage calls that no longer exist (the pre-VM stage was withdrawn because the framebuffer has no mapping there), so it
@@ -1002,7 +1009,7 @@ def check(path: Path, band_row: int = 8, gpt_selfcheck: bool = False, pre_vm_cov
             return False, "the pre-VM coverage block does not use the pages the entry band recorded"
         if len(band_pages(band_row)) != 9:
             return False, "the band does not cover nine pages with these panel parameters"
-        if status_only:
+        if status_only or cyan_only:
             if "for (cover_row = 0; cover_row < 8; cover_row++)" not in block:
                 return False, "the Round 5 pre-VM block must paint rows 300-307"
             if "cover_written_first" not in block or "cover_written_last" not in block:
@@ -1087,28 +1094,32 @@ def check(path: Path, band_row: int = 8, gpt_selfcheck: bool = False, pre_vm_cov
             return False, "the yellow band does not maintain its cache"
         if "296" in yellow or "298" in yellow:
             return False, "the yellow band must not write outside the red band's rows"
-        status_start = text.find("{ /* snapshot status begin")
-        status_end = text.find("/* snapshot status end", status_start)
-        if status_start < 0 or status_end < 0:
-            return False, "the entry band carries no snapshot status segment"
-        if not yellow_start < status_start:
-            return False, "the status segment is not after the yellow band"
-        if status_start > platform:
-            return False, "the status segment is not before the platform call"
-        status = text[status_start:text.find("}", status_end) + 1]
-        if "for (status_col = 0; status_col < 108; status_col++)" not in status:
-            return False, "the status segment is not 108 pixels wide"
-        if f"unsigned long status_offset = {band_row}UL * stride;" not in status:
-            return False, f"the status segment is not at row {band_row}"
-        if "0xFF0000FFu" not in status or "0xFFFF8000u" not in status:
-            return False, "the status segment does not carry the blue/orange verdict"
-        if "status_offset + 108UL * 4" not in status:
-            return False, "the status segment's cache cleaning does not cover exactly its 432 bytes"
-        if re.search(r"(?<![A-Za-z0-9_])(row|column)(?![A-Za-z0-9_])", status):
-            return False, "the status segment reuses the drawing loop's variables"
-        if status_only:
+        if cyan_only or magenta_only:
+            if "/* snapshot status begin" in text:
+                return False, "this variant must not carry the snapshot status segment"
+        else:
+            status_start = text.find("{ /* snapshot status begin")
+            status_end = text.find("/* snapshot status end", status_start)
+            if status_start < 0 or status_end < 0:
+                return False, "the entry band carries no snapshot status segment"
+            if not yellow_start < status_start:
+                return False, "the status segment is not after the yellow band"
+            if status_start > platform:
+                return False, "the status segment is not before the platform call"
+            status = text[status_start:text.find("}", status_end) + 1]
+            if "for (status_col = 0; status_col < 108; status_col++)" not in status:
+                return False, "the status segment is not 108 pixels wide"
+            if f"unsigned long status_offset = {band_row}UL * stride;" not in status:
+                return False, f"the status segment is not at row {band_row}"
+            if "0xFF0000FFu" not in status or "0xFFFF8000u" not in status:
+                return False, "the status segment does not carry the blue/orange verdict"
+            if "status_offset + 108UL * 4" not in status:
+                return False, "the status segment's cache cleaning does not cover exactly its 432 bytes"
+            if re.search(r"(?<![A-Za-z0-9_])(row|column)(?![A-Za-z0-9_])", status):
+                return False, "the status segment reuses the drawing loop's variables"
+        if status_only or magenta_only:
             if "/* post-PE cyan begin" in text:
-                return False, "the status-only variant must not carry the post-PE cyan witness"
+                return False, "this variant must not carry the post-PE cyan witness"
         else:
             cyan_start = text.find("/* post-PE cyan begin")
             if cyan_start < 0:
@@ -1187,9 +1198,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pre-vm-cover", action="store_true",
                         help="also inject the pre-VM coverage block: it overwrites the entry band's own rows in magenta, but only if TTBR0 and "
                              "the recorded pages are unchanged and every page is still valid identity with AF set")
-    parser.add_argument("--status-only", action="store_true",
-                        help="Round 7 variant A: Round 5 base (no post-PE cyan witness, Round 5 magenta rows 300-307) plus the "
-                             "snapshot status segment only")
+    variant = parser.add_mutually_exclusive_group()
+    variant.add_argument("--status-only", action="store_true",
+                         help="Round 7 variant A: Round 5 base plus the snapshot status segment only")
+    variant.add_argument("--cyan-only", action="store_true",
+                         help="Round 7 variant B: Round 5 base plus the post-PE cyan witness only")
+    variant.add_argument("--magenta-only", action="store_true",
+                         help="Round 7 variant C: Round 5 base plus the rows 301-307 magenta block only")
     parser.add_argument("--gpt-selfcheck", action="store_true",
                         help="also inject the GPT self check; off by default, because it needs its own provider and an "
                              "arm_init experiment must not fail to link over an unrelated parser")
@@ -1213,9 +1228,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             ok, message = (apply_to(path, identity=args.identity, band_row=args.band_row,
                                     gpt_selfcheck=args.gpt_selfcheck, pre_vm_cover=args.pre_vm_cover,
-                                    status_only=args.status_only)
+                                    status_only=args.status_only, cyan_only=args.cyan_only,
+                                    magenta_only=args.magenta_only)
                            if args.apply else check(path, args.band_row, args.gpt_selfcheck,
-                                                    args.pre_vm_cover, args.status_only))
+                                                    args.pre_vm_cover, args.status_only,
+                                                    args.cyan_only, args.magenta_only))
         if ok:
             print(f"ok   {path}: {message}")
             patched += 1

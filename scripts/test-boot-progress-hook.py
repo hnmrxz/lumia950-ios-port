@@ -681,5 +681,43 @@ class GeneratedSnapshotTests(unittest.TestCase):
                                            "--check"]), 1)
 
 
+    def test_the_cyan_only_variant_is_round5_plus_the_cyan_witness(self):
+        temporary = tempfile.mkdtemp()
+        tree = pathlib.Path(temporary) / "osfmk" / "arm"
+        tree.mkdir(parents=True)
+        path = tree / "arm_init.c"
+        path.write_text(SAMPLE, encoding="utf-8")
+        self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover",
+                                           "--cyan-only", "--apply"]), 0)
+        text = path.read_text(encoding="utf-8")
+        self.assertNotIn("/* snapshot status begin", text)
+        self.assertIn("/* post-PE cyan begin", text)
+        self.assertIn("0xFF00FFFFu", text)
+        self.assertIn("for (cover_row = 0; cover_row < 8; cover_row++)", text)
+        self.assertIn("cover_written_first", text)
+        self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover",
+                                           "--cyan-only", "--check"]), 0)
+        self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover",
+                                           "--check"]), 1)
+
+    def test_the_magenta_only_variant_is_round5_plus_the_new_magenta(self):
+        temporary = tempfile.mkdtemp()
+        tree = pathlib.Path(temporary) / "osfmk" / "arm"
+        tree.mkdir(parents=True)
+        path = tree / "arm_init.c"
+        path.write_text(SAMPLE, encoding="utf-8")
+        self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover",
+                                           "--magenta-only", "--apply"]), 0)
+        text = path.read_text(encoding="utf-8")
+        self.assertNotIn("/* snapshot status begin", text)
+        self.assertNotIn("/* post-PE cyan begin", text)
+        self.assertIn("for (cover_row = 1; cover_row < 8; cover_row++)", text)
+        self.assertIn("piece_first", text)
+        self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover",
+                                           "--magenta-only", "--check"]), 0)
+        self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover",
+                                           "--check"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

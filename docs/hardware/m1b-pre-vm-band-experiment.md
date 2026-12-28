@@ -478,3 +478,10 @@ Round 5 `ea0b4a48…` 黄带、Round 6 `f720de43…` 菜单无黄带（同机、
 | 状态段（`valid=0`） | `blue=0 orange=108 dirty=0` |
 
 这说明 A 产物里的三个入口块在生成 C 语义上正确；真机结果仍待部署。
+
+### B/C 变体工具就绪（2026-12-28，未构建）
+
+- `ci/boot-progress.py` 新增 `--cyan-only`（B：Round 5 + 仅 post-PE 青色见证）与 `--magenta-only`（C：Round 5 + 仅行 301–307 品红/每页独立清理）；`--status-only` 保持 A。
+- workflow 的 `variant` 输入扩展为 `all / A / B / C`。
+- 本地 `test-boot-progress-hook` 29 项通过（9 项因无 cc 跳过）、全量 67/67 通过。
+- B/C **未构建、未部署**；按计划等 A 的真机结果后决定是否使用。

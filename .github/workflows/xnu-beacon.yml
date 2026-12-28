@@ -17,9 +17,9 @@ on:
         type: boolean
         default: true
       variant:
-        description: "Round 7 isolation variant: A = Round 5 base + snapshot status segment only; all = Round 6"
+        description: "Round 7 isolation variant: A = Round 5 + status segment; B = Round 5 + cyan witness; C = Round 5 + rows 301-307 magenta; all = Round 6"
         type: choice
-        options: [all, A]
+        options: [all, A, B, C]
         default: all
 
 permissions:
@@ -220,7 +220,11 @@ jobs:
           variant="${{ inputs.variant }}"
           [ -n "$variant" ] || variant="all"
           extra=""
-          if [ "$variant" = "A" ]; then extra="--status-only"; fi
+          case "$variant" in
+            A) extra="--status-only" ;;
+            B) extra="--cyan-only" ;;
+            C) extra="--magenta-only" ;;
+          esac
           echo "isolation variant: $variant (extra: $extra)"
           python3 "$GITHUB_WORKSPACE/ci/boot-progress.py" --root "$tree" --band-row 300 --pre-vm-cover $extra --apply
           python3 "$GITHUB_WORKSPACE/ci/boot-progress.py" --root "$tree" --band-row 300 --pre-vm-cover $extra --check
