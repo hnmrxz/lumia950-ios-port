@@ -425,3 +425,12 @@ Round 5 `ea0b4a48…` 黄带、Round 6 `f720de43…` 菜单无黄带（同机、
 - Round 7：只做 A（Round 5 + 仅状态段）的构建与一次受控冷启动；
 - Mac VM 不可用时是否允许临时用 CI 构建 A；
 - PPI 20 仅记入风险清单，本轮不试验。
+
+### 审批与实现（2026-12-28）
+
+用户临时批准：**只用 CI 构建 A**（Round 5 + 仅状态段）。
+
+- `ci/boot-progress.py` 新增 `--status-only`：黄带与状态段保留、青色见证不注入、品红保持 Round 5 版本（行 300–307，单缓存范围）。
+- `.github/workflows/xnu-beacon.yml` 新增 `variant` 输入（`all` / `A`）；A 时给 `--apply/--check` 传入 `--status-only`。
+- 生成 C 检查已按变体区分；本地 `test-boot-progress-hook` 27 项通过、全量 67 项通过。
+- B/C 仍未实现、未构建；本轮只构建 A，不部署（部署另需门禁与批准）。

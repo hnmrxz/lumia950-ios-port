@@ -16,6 +16,11 @@ on:
         description: Upload the source-built kernel Mach-O and its start.s (internal artifacts only)
         type: boolean
         default: true
+      variant:
+        description: "Round 7 isolation variant: A = Round 5 base + snapshot status segment only; all = Round 6"
+        type: choice
+        options: [all, A]
+        default: all
 
 permissions:
   contents: read
@@ -212,8 +217,13 @@ jobs:
         # (200/202). It is the existing early-map instrument, moved -- not a new drawing path.
         run: |
           tree="$UNIXNU_OUT/lumia950/tree"
-          python3 "$GITHUB_WORKSPACE/ci/boot-progress.py" --root "$tree" --band-row 300 --pre-vm-cover --apply
-          python3 "$GITHUB_WORKSPACE/ci/boot-progress.py" --root "$tree" --band-row 300 --pre-vm-cover --check
+          variant="${{ inputs.variant }}"
+          [ -n "$variant" ] || variant="all"
+          extra=""
+          if [ "$variant" = "A" ]; then extra="--status-only"; fi
+          echo "isolation variant: $variant (extra: $extra)"
+          python3 "$GITHUB_WORKSPACE/ci/boot-progress.py" --root "$tree" --band-row 300 --pre-vm-cover $extra --apply
+          python3 "$GITHUB_WORKSPACE/ci/boot-progress.py" --root "$tree" --band-row 300 --pre-vm-cover $extra --check
           arm=$(find "$tree" -path '*/osfmk/arm/arm_init.c' -print -quit)
           [ -n "$arm" ] || { echo "::error::no arm_init.c under $tree"; exit 1; }
           echo "ARM_INIT_S=$arm" >> "$GITHUB_ENV"

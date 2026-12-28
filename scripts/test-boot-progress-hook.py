@@ -660,5 +660,26 @@ class GeneratedSnapshotTests(unittest.TestCase):
         self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover", "--check"]), 1)
 
 
+    def test_the_status_only_variant_is_round5_plus_the_status_segment(self):
+        temporary = tempfile.mkdtemp()
+        tree = pathlib.Path(temporary) / "osfmk" / "arm"
+        tree.mkdir(parents=True)
+        path = tree / "arm_init.c"
+        path.write_text(SAMPLE, encoding="utf-8")
+        self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover",
+                                           "--status-only", "--apply"]), 0)
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("/* snapshot status begin", text)
+        self.assertIn("0xFF0000FFu", text)
+        self.assertNotIn("/* post-PE cyan begin", text)
+        self.assertIn("for (cover_row = 0; cover_row < 8; cover_row++)", text)
+        self.assertIn("cover_written_first", text)
+        self.assertNotIn("for (cover_row = 1; cover_row < 8; cover_row++)", text)
+        self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover",
+                                           "--status-only", "--check"]), 0)
+        self.assertEqual(self.module.main(["--root", temporary, "--band-row", "300", "--pre-vm-cover",
+                                           "--check"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -448,6 +448,104 @@ def pre_vm_band() -> str:
     return PRE_VM_BAND
 
 
+PRE_VM_BAND_V1 = """
+	/* Bring-up instrument: per page, prove the mapping the entry band used is unchanged and still EL1-writable, and only then paint that
+	 * page's fragments magenta. A page that fails keeps its red. Nothing is allocated, no table is written, no TLB operation is added.
+	 * The geometry is the geometry the snapshot recorded when the band was drawn, so this block cannot drift from it. */
+	{
+		uint64_t cover_ttbr0 = 0;
+		__asm__ volatile("mrs %0, ttbr0_el1" : "=r"(cover_ttbr0));
+		if (lumia_band_entry_valid && lumia_band_entry_count == LUMIA_BAND_PAGES &&
+		    lumia_band_entry_last > lumia_band_entry_first &&
+		    cover_ttbr0 == lumia_band_entry_ttbr0) {
+			uint64_t cover_delta = lumia_band_entry_delta;
+			unsigned long cover_stride = lumia_band_entry_stride;
+			unsigned long cover_width = lumia_band_entry_width;
+			unsigned long cover_first = lumia_band_entry_first;
+			unsigned long cover_last = lumia_band_entry_last;
+			unsigned long cover_written_first = 0;
+			unsigned long cover_written_last = 0;
+			int cover_i;
+			for (cover_i = 0; cover_i < LUMIA_BAND_PAGES; cover_i++) {
+				unsigned long cover_page = lumia_band_entry_pages[cover_i];
+				uint64_t *cover_l1t = (uint64_t *)((cover_ttbr0 & 0x0000FFFFFFFFF000ULL) + cover_delta);
+				uint64_t cover_l1e = cover_l1t[(cover_page >> 30) & 0x1FF];
+				uint64_t cover_l2e = 0;
+				uint64_t cover_l3e = 0;
+				uint64_t cover_desc;
+				int cover_level = lumia_band_entry_level[cover_i];
+				if (cover_l1e != lumia_band_entry_l1[cover_i]) {
+					continue;
+				}
+				if (cover_level == 2 || cover_level == 3) {
+					uint64_t *cover_l2t = (uint64_t *)((cover_l1e & 0x0000FFFFFFFFF000ULL) + cover_delta);
+					cover_l2e = cover_l2t[(cover_page >> 21) & 0x1FF];
+					if (cover_l2e != lumia_band_entry_l2[cover_i]) {
+						continue;
+					}
+				}
+				if (cover_level == 3) {
+					uint64_t *cover_l3t = (uint64_t *)((cover_l2e & 0x0000FFFFFFFFF000ULL) + cover_delta);
+					cover_l3e = cover_l3t[(cover_page >> 12) & 0x1FF];
+					if (cover_l3e != lumia_band_entry_l3[cover_i]) {
+						continue;
+					}
+				}
+				cover_desc = (cover_level == 3) ? cover_l3e : ((cover_level == 2) ? cover_l2e : cover_l1e);
+				/* valid, AF set, and not read-only for EL1 (AP[2] clear); equality above already proved identity and the level */
+				if ((cover_desc & 3) == 0 || (cover_desc & (1ULL << 10)) == 0 || (cover_desc & (1ULL << 7)) != 0) {
+					continue;
+				}
+				{
+					unsigned long cover_start = cover_page;
+					unsigned long cover_end = cover_page + 4096;
+					int cover_row;
+					int painted = 0;
+					for (cover_row = 0; cover_row < 8; cover_row++) {
+						unsigned long row_start = cover_first + (unsigned long)cover_row * cover_stride;
+						unsigned long row_end = row_start + cover_width * 4;
+						unsigned long piece_start = row_start > cover_start ? row_start : cover_start;
+						unsigned long piece_end = row_end < cover_end ? row_end : cover_end;
+						if (piece_start < piece_end && piece_start >= cover_first && piece_end <= cover_last) {
+							volatile unsigned int *piece = (volatile unsigned int *)piece_start;
+							unsigned long words = (piece_end - piece_start) / 4;
+							unsigned long word;
+							for (word = 0; word < words; word++) {
+								piece[word] = 0xFFFF80FFu;  /* BGRA magenta */
+							}
+							if (!painted) {
+								cover_written_first = piece_start;
+								cover_written_last = piece_end;
+								painted = 1;
+							} else {
+								if (piece_start < cover_written_first) {
+									cover_written_first = piece_start;
+								}
+								if (piece_end > cover_written_last) {
+									cover_written_last = piece_end;
+								}
+							}
+						}
+					}
+				}
+			}
+			if (cover_written_first != 0 && cover_written_last > cover_written_first) {
+				unsigned long clean;
+				for (clean = cover_written_first & ~63UL; clean < cover_written_last; clean += 64) {
+					__asm__ volatile("dc civac, %0" :: "r"(clean) : "memory");
+				}
+				__asm__ volatile("dsb sy" ::: "memory");
+			}
+		}
+	}
+"""
+
+
+def pre_vm_band_v1() -> str:
+    """The Round 5 pre-VM block: rows 300-307, one cache range over the written fragments."""
+    return PRE_VM_BAND_V1
+
+
 BEFORE_VM_INIT = "\tarm_vm_init(xmaxmem, args);\n"
 
 # Text from the kernel has to wait until the VM work is done: a kprintf right after PE_init_platform() faulted at SP1 before VM
@@ -772,7 +870,7 @@ def retarget_band(text: str, row: int) -> str:
 
 
 def apply_to(path: Path, identity: bool = False, band_row: int = 8, gpt_selfcheck: bool = False,
-             pre_vm_cover: bool = False) -> tuple[bool, str]:
+             pre_vm_cover: bool = False, status_only: bool = False) -> tuple[bool, str]:
     text = path.read_text(encoding="utf-8", errors="replace")
     if MARKER in text:
         return True, "already carries the calls"
@@ -815,14 +913,14 @@ def apply_to(path: Path, identity: bool = False, band_row: int = 8, gpt_selfchec
             anchor = "#include <arm/pmap.h>\n"
             text = text.replace(anchor, anchor + BSD_INCLUDE, 1)
     marker = AFTER_VM_INIT_MARKER + (GPT_SELFCHECK_MARKER if gpt_selfcheck else "")
-    before = pre_vm_band() if pre_vm_cover else ""
+    before = (pre_vm_band_v1() if status_only else pre_vm_band()) if pre_vm_cover else ""
     if pre_vm_cover and "snap_index" not in text:
         state = "lumia_early_map_state = drawn_via_existing ? 22 : 0;"
         if state not in text:
             return False, "skipped: no band state assignment to hang the mapping snapshot on"
         text = text.replace(state, entry_snapshot(band_row) + entry_yellow_band(band_row)
                             + entry_status_segment(band_row) + state, 1)
-    if pre_vm_cover:
+    if pre_vm_cover and not status_only:
         # The cyan witness goes between the platform call and the lumia-early-bar boot-argument check: a
         # PE_parse_boot_argn call must not sit between PE_init_platform returning and the witness.
         pair = PLATFORM_CALL + EARLY_BAR
@@ -845,7 +943,8 @@ def apply_to(path: Path, identity: bool = False, band_row: int = 8, gpt_selfchec
     return True, f"patched (band rows {band_row}..{band_row + 7})"
 
 
-def check(path: Path, band_row: int = 8, gpt_selfcheck: bool = False, pre_vm_cover: bool = False) -> tuple[bool, str]:
+def check(path: Path, band_row: int = 8, gpt_selfcheck: bool = False, pre_vm_cover: bool = False,
+          status_only: bool = False) -> tuple[bool, str]:
     """Verify the instrument the injector now writes, in the place it writes it.
 
     The old check looked for stage calls that no longer exist (the pre-VM stage was withdrawn because the framebuffer has no mapping there), so it
@@ -903,18 +1002,32 @@ def check(path: Path, band_row: int = 8, gpt_selfcheck: bool = False, pre_vm_cov
             return False, "the pre-VM coverage block does not use the pages the entry band recorded"
         if len(band_pages(band_row)) != 9:
             return False, "the band does not cover nine pages with these panel parameters"
-        if "for (cover_row = 1; cover_row < 8; cover_row++)" not in block:
-            return False, "the pre-VM coverage block must paint rows 301-307 only"
-        if re.search(r"band_row\s*=\s*\d+", block):
-            return False, "the pre-VM coverage block chooses its own row instead of covering the entry band's"
-        for required in ("cover_ttbr0 == lumia_band_entry_ttbr0", "lumia_band_entry_valid", "ttbr0_el1",
-                         "dc civac", "piece_first", "piece_last", "1ULL << 10",
-                         "cover_l1e != lumia_band_entry_l1[cover_i]",
-                         "lumia_band_entry_first", "lumia_band_entry_last",
-                         "lumia_band_entry_stride", "lumia_band_entry_width",
-                         "lumia_band_entry_delta"):
-            if required not in block:
-                return False, f"the pre-VM coverage block is missing its mapping gate: {required}"
+        if status_only:
+            if "for (cover_row = 0; cover_row < 8; cover_row++)" not in block:
+                return False, "the Round 5 pre-VM block must paint rows 300-307"
+            if "cover_written_first" not in block or "cover_written_last" not in block:
+                return False, "the Round 5 pre-VM block is missing its single cache range"
+            for required in ("cover_ttbr0 == lumia_band_entry_ttbr0", "lumia_band_entry_valid", "ttbr0_el1",
+                             "dc civac", "1ULL << 10",
+                             "cover_l1e != lumia_band_entry_l1[cover_i]",
+                             "lumia_band_entry_first", "lumia_band_entry_last",
+                             "lumia_band_entry_stride", "lumia_band_entry_width",
+                             "lumia_band_entry_delta"):
+                if required not in block:
+                    return False, f"the pre-VM coverage block is missing its mapping gate: {required}"
+        else:
+            if "for (cover_row = 1; cover_row < 8; cover_row++)" not in block:
+                return False, "the pre-VM coverage block must paint rows 301-307 only"
+            if re.search(r"band_row\s*=\s*\d+", block):
+                return False, "the pre-VM coverage block chooses its own row instead of covering the entry band's"
+            for required in ("cover_ttbr0 == lumia_band_entry_ttbr0", "lumia_band_entry_valid", "ttbr0_el1",
+                             "dc civac", "piece_first", "piece_last", "1ULL << 10",
+                             "cover_l1e != lumia_band_entry_l1[cover_i]",
+                             "lumia_band_entry_first", "lumia_band_entry_last",
+                             "lumia_band_entry_stride", "lumia_band_entry_width",
+                             "lumia_band_entry_delta"):
+                if required not in block:
+                    return False, f"the pre-VM coverage block is missing its mapping gate: {required}"
         if re.search(r"(?<![0-9])(300|307)UL", block):
             return False, "the pre-VM coverage block chooses its own rows instead of covering the entry band's"
         for forbidden in ("kprintf", "PE_parse_boot_argn", "lumia_gpt_selfcheck"):
@@ -993,33 +1106,37 @@ def check(path: Path, band_row: int = 8, gpt_selfcheck: bool = False, pre_vm_cov
             return False, "the status segment's cache cleaning does not cover exactly its 432 bytes"
         if re.search(r"(?<![A-Za-z0-9_])(row|column)(?![A-Za-z0-9_])", status):
             return False, "the status segment reuses the drawing loop's variables"
-        cyan_start = text.find("/* post-PE cyan begin")
-        if cyan_start < 0:
-            return False, "the post-PE cyan witness is missing"
-        early_bar = text.find('PE_parse_boot_argn("lumia-early-bar"', cyan_start)
-        if early_bar < 0:
-            return False, "the lumia-early-bar check is missing"
-        if not platform < cyan_start:
-            return False, "the post-PE witness is not after the platform call"
-        if cyan_start > early_bar:
-            return False, "the post-PE witness is after the lumia-early-bar parse call"
-        cyan = text[cyan_start:text.rindex("}", cyan_start, early_bar) + 1]
-        if "for (cyan_row = 1; cyan_row < 8; cyan_row++)" not in cyan:
-            return False, "the post-PE witness must paint rows 301-307 only"
-        if "0xFF00FFFFu" not in cyan:
-            return False, "the post-PE witness does not write the cyan value"
-        if "300" in cyan:
-            return False, "the post-PE witness must not touch row 300"
-        for required in ("cyan_ttbr0 == lumia_band_entry_ttbr0", "lumia_band_entry_valid",
-                         "cyan_l1e != lumia_band_entry_l1[cyan_i]", "dc civac",
-                         "piece_first", "piece_last", "1ULL << 10",
-                         "lumia_band_entry_first", "lumia_band_entry_last",
-                         "lumia_band_entry_stride", "lumia_band_entry_width"):
-            if required not in cyan:
-                return False, f"the post-PE witness is missing its mapping gate: {required}"
-        for forbidden in ("PE_parse_boot_argn", "kprintf", "lumia_gpt_selfcheck"):
-            if forbidden in cyan:
-                return False, f"the post-PE witness must not contain {forbidden}"
+        if status_only:
+            if "/* post-PE cyan begin" in text:
+                return False, "the status-only variant must not carry the post-PE cyan witness"
+        else:
+            cyan_start = text.find("/* post-PE cyan begin")
+            if cyan_start < 0:
+                return False, "the post-PE cyan witness is missing"
+            early_bar = text.find('PE_parse_boot_argn("lumia-early-bar"', cyan_start)
+            if early_bar < 0:
+                return False, "the lumia-early-bar check is missing"
+            if not platform < cyan_start:
+                return False, "the post-PE witness is not after the platform call"
+            if cyan_start > early_bar:
+                return False, "the post-PE witness is after the lumia-early-bar parse call"
+            cyan = text[cyan_start:text.rindex("}", cyan_start, early_bar) + 1]
+            if "for (cyan_row = 1; cyan_row < 8; cyan_row++)" not in cyan:
+                return False, "the post-PE witness must paint rows 301-307 only"
+            if "0xFF00FFFFu" not in cyan:
+                return False, "the post-PE witness does not write the cyan value"
+            if "300" in cyan:
+                return False, "the post-PE witness must not touch row 300"
+            for required in ("cyan_ttbr0 == lumia_band_entry_ttbr0", "lumia_band_entry_valid",
+                             "cyan_l1e != lumia_band_entry_l1[cyan_i]", "dc civac",
+                             "piece_first", "piece_last", "1ULL << 10",
+                             "lumia_band_entry_first", "lumia_band_entry_last",
+                             "lumia_band_entry_stride", "lumia_band_entry_width"):
+                if required not in cyan:
+                    return False, f"the post-PE witness is missing its mapping gate: {required}"
+            for forbidden in ("PE_parse_boot_argn", "kprintf", "lumia_gpt_selfcheck"):
+                if forbidden in cyan:
+                    return False, f"the post-PE witness must not contain {forbidden}"
     elif "per page, prove the mapping" in text:
         return False, "the source carries the pre-VM coverage block although it was not requested"
     elif "yellow band begin" in text:
@@ -1070,6 +1187,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pre-vm-cover", action="store_true",
                         help="also inject the pre-VM coverage block: it overwrites the entry band's own rows in magenta, but only if TTBR0 and "
                              "the recorded pages are unchanged and every page is still valid identity with AF set")
+    parser.add_argument("--status-only", action="store_true",
+                        help="Round 7 variant A: Round 5 base (no post-PE cyan witness, Round 5 magenta rows 300-307) plus the "
+                             "snapshot status segment only")
     parser.add_argument("--gpt-selfcheck", action="store_true",
                         help="also inject the GPT self check; off by default, because it needs its own provider and an "
                              "arm_init experiment must not fail to link over an unrelated parser")
@@ -1092,8 +1212,10 @@ def main(argv: list[str] | None = None) -> int:
             ok, message = apply_bsd(path, args.band_row) if args.apply else check_bsd(path, args.band_row)
         else:
             ok, message = (apply_to(path, identity=args.identity, band_row=args.band_row,
-                                    gpt_selfcheck=args.gpt_selfcheck, pre_vm_cover=args.pre_vm_cover)
-                           if args.apply else check(path, args.band_row, args.gpt_selfcheck, args.pre_vm_cover))
+                                    gpt_selfcheck=args.gpt_selfcheck, pre_vm_cover=args.pre_vm_cover,
+                                    status_only=args.status_only)
+                           if args.apply else check(path, args.band_row, args.gpt_selfcheck,
+                                                    args.pre_vm_cover, args.status_only))
         if ok:
             print(f"ok   {path}: {message}")
             patched += 1
