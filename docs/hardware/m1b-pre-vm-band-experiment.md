@@ -382,3 +382,46 @@ kprintf/串口、`PE_parse_boot_argn` 新调用、GIC/GPU/SDHCI/存储、GPT 自
 | 部署 | `H:\EFI\UniXNU\Payloads\kernel.macho` = `f720de43…` |
 | 备份 | `D:\lumia950-backup\pp6-20261201T090453Z\kernel.macho.ea0b4a4822ea.before`（= `ea0b4a48…`） |
 | 未写 | ADT `B2A6F000…`、`unixnu.toml` `D0849F0C…`、`BOOTAA64.EFI` `9D9311B3…` |
+
+## 14. Round 7 提案：Round 6 回归的 A/B/C 最小差分（待批准，未构建）
+
+依据上游审查与本地复核：`origin/main` 为 `77815936`，`f1d9750` 之后只有 dependabot 更新，没有新的内核实验；
+Round 5 `ea0b4a48…` 黄带、Round 6 `f720de43…` 菜单无黄带（同机、同配置、只换内核）——Round 6 镜像回归成立。
+
+### Cepheus 式入口静态复核（本地两份反汇编）
+
+对比 `_arm_init`（`0xfffffff0079eb7f4` 起至 `0x79ec520`）：
+
+- prologue 完全相同：`sub sp, sp, #0xe0` 与相同的 stp 保存序列，栈帧未变；
+- 该窗口内指令数相同（844 条）；第一条 `mrs TTBR0_EL1`：R5 `0x79ebf28`，R6 `0x79ebf1c`（相差 12 字节）；
+- 差异集中在寄存器分配（x22/x27/x25 等交换）、分支目标偏移与绝对地址常量；未发现新增的 `args` 读取或新的入口访存；
+- 未能据此排除黄带之后的代码或布局效应，需要 A/B/C 隔离。
+
+### A/B/C（以 Round 5 为基线，每次只加一个 Round 6 改动）
+
+| 构建 | 基线 | 唯一新增 |
+|---|---|---|
+| A | Round 5 | 快照状态段（行 300 x0–107，蓝/橙） |
+| B | Round 5 | post-PE 青色见证（行 301–307） |
+| C | Round 5 | 品红改为行 301–307 + 每页独立缓存清理 |
+
+先 A：若 A 无黄带，状态段或其布局效应是嫌疑；若 A 有黄带，再做 B，再 C。每个镜像只改一个变量。
+
+### 硬件风险项（仅记录，本轮不试验）
+
+- MSM8992 DTS 的 `arm,armv8-timer` 定义 PPI 2/3/4/1；按 GIC 标准虚拟定时器为 PPI 4 = INTID 20；
+- Lumia 950 XL 真机记录虚拟定时器 PPI 20，而 QEMU 常用 27；
+- 记入后续 `PE_init_platform` 返回、timer/WFE、`cpu_init` 阶段风险清单；不改代码、不试真机；
+- GICv2：`PIDR2=0` 不能单独判定无 GIC，需 TYPER/IIDR 交叉确认；ITARGETSR 从 banked 读取；本轮不动。
+
+### 构建条件
+
+- 本机 Mac 虚拟机 `127.0.0.1:2222` 当前连接被拒（VM 未启动）；此前检查为裸系统（无 Xcode / CLT）。
+- 按指示暂不使用 CI；本地不可构建时先不构建。
+- 获批后只构建 A，并通过既有门禁（67 项 + 新增、`--check`、链接、反汇编核对、B0/B1、同 SHA 普通 QEMU 控制——注明不覆盖仪器路径）。
+
+### 需要批准
+
+- Round 7：只做 A（Round 5 + 仅状态段）的构建与一次受控冷启动；
+- Mac VM 不可用时是否允许临时用 CI 构建 A；
+- PPI 20 仅记入风险清单，本轮不试验。
