@@ -434,3 +434,19 @@ Round 5 `ea0b4a48…` 黄带、Round 6 `f720de43…` 菜单无黄带（同机、
 - `.github/workflows/xnu-beacon.yml` 新增 `variant` 输入（`all` / `A`）；A 时给 `--apply/--check` 传入 `--status-only`。
 - 生成 C 检查已按变体区分；本地 `test-boot-progress-hook` 27 项通过、全量 67 项通过。
 - B/C 仍未实现、未构建；本轮只构建 A，不部署（部署另需门禁与批准）。
+
+### A 构建结果（2026-12-28）
+
+| 项 | 值 |
+|---|---|
+| CI 运行 | 52207161814 **success**（`variant=A`，提交 `5d994ed`） |
+| 内核 SHA256 | **`3fd6608396e7f3895967f6bcba9e0057aebf5540f57bd2c620b05a3e3a236bf4`** |
+| `arm_init.c` SHA256 | `eaf117e73e87ef5980c80254159b8695236497fd3e4829f4e00e5df2e6d06d2c` |
+| 生成 C 位置 | 快照 L581、黄带 L658、状态段 L674、`PE_init_platform` L699、**无青色**、Round 5 品红 L940、`arm_vm_init` L977 |
+| 生成 C 核对 | 状态段含 `0xFF0000FFu`（蓝）/`0xFFFF8000u`（橙）；无 `0xFF00FFFFu`；品红为 `cover_row = 0; cover_row < 8` + `cover_written_first`（Round 5 版本） |
+| 反汇编 | 黄 `mov w13, #-0x100`；状态 `mov w10, #-0x8000`（橙）/`mov w12, #-0xffff01`（蓝）；无青 `-0xff0001`；`bl _PE_init_platform` `0x79ec540` |
+| B0/B1 审计 | **PASS** |
+| 同 SHA QEMU | 普通路径到 `_arm_vm_init+0x0`；fixture args 无 `lumia-early-map`，未执行仪器路径 |
+| 主 CI | 52207155458 **success**（validate 1m2s） |
+
+**未部署**：本轮只获准构建 A；手机仍为 `ea0b4a48…`（Round 5）。部署与冷启动需另行批准。

@@ -1588,6 +1588,22 @@
         }
       ],
       "limits": "The Round 6 observation is a static menu photograph: whether a yellow band appeared briefly before the menu returned, and whether the phone reset, were not recorded. The regression is confirmed but its location is not: it is either before the yellow band (entry, layout or load) or in the added post-yellow code"
+    },
+    {
+      "id": "m1b-round7-a-build",
+      "what": "Round 7 variant A build (CI run 52207161814, commit 5d994ed): Round 5 base plus the snapshot status segment only. Kernel 3fd66083..., arm_init.c eaf117e7..., generated C has snapshot L581, yellow L658, status L674, PE_init_platform L699, no post-PE cyan witness, and the Round 5 magenta block at L940 (cover_row 0..7 with cover_written_first), arm_vm_init L977. Disassembly shows mov #-0x100 (yellow), mov #-0x8000/#-0xffff01 (status blue/orange), no cyan -0xff0001, and bl _PE_init_platform at 0x79ec540. B0/B1 audit PASS; the same-SHA QEMU ordinary-path control reaches _arm_vm_init+0x0",
+      "label": "kernel-linked",
+      "evidence": [
+        {
+          "label": "kernel-linked",
+          "path": "docs/hardware/m1b-pre-vm-band-experiment.md"
+        },
+        {
+          "label": "host-tested",
+          "path": "scripts/test-boot-progress-hook.py"
+        }
+      ],
+      "limits": "Build only: the image is not deployed and has not run on the handset; the phone remains on ea0b4a48. The QEMU fixture args do not include lumia-early-map, so the instrument path is not exercised there"
     }
   ]
 }
